@@ -44,6 +44,10 @@ export type Proof = {
   frozen: boolean;
   expires_at: string;
   unfrozen_at: string;
+  /** v2: one of bound / refused:target_mismatch / refused:digest_mode / refused:freeze_active / refused:evidence_unverified / unverified */
+  target_binding?: string;
+  /** v2: true only when every deterministic check passed. */
+  evidence_verified?: boolean;
 };
 
 export type ContractStats = {
@@ -53,4 +57,6 @@ export type ContractStats = {
   owner: string;
   evidence_url_template: string;
   default_freeze_seconds: number;
+  /** v2 deployments: the contract version that decided this record. */
+  version?: number;
 };

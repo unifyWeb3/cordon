@@ -14,7 +14,7 @@ import {
   txLink,
 } from "@/lib/genlayer";
 import type { ContractStats, Proof } from "@/lib/types";
-import { product } from "@/lib/content";
+import { product, whatsNew } from "@/lib/content";
 import { Stages } from "@/components/Stages";
 import { VerdictBadge } from "@/components/VerdictBadge";
 import { EvidenceGrid } from "@/components/EvidenceGrid";
@@ -24,13 +24,14 @@ import { Problem, How, Transport, Nav } from "@/components/Problem";
 import { Pivot } from "@/components/Pivot";
 import { Providers } from "./providers";
 import { refetchPolicy } from "@/lib/chain";
+import { deriveFreezeState, evidenceCheck } from "@/lib/case-state";
 
 // The case this page tracks LIVE, over the contract in NEXT_PUBLIC_HALT_ADDRESS -- so it has to
 // be a case that exists on the CURRENT deployment. The recorded replay elsewhere on this page
 // (`sample-run.json`) is a dated transcript of earlier adjudications and keeps its own case ids;
 // after the 2026-10-17 redeployment those no longer exist on chain, which is why the two sets of
 // ids differ here.
-const DEFAULT_CASE = "staged-exploit-vulnpool";
+const DEFAULT_CASE = "staged-exploit-vulnpool-v2";
 
 type Tracked = {
   caseId: string;
@@ -119,6 +120,12 @@ function Inner() {
   }, []);
 
   const proof = useProof(selected);
+  const checkedProof = proof.data ? evidenceCheck(proof.data) : null;
+  // Freeze state is derived from the record by the same rule the contract uses: a live arm is
+  // an arm whose window has not closed, and expiry needs no human read to be true.
+  const freezeState = proof.data
+    ? deriveFreezeState(proof.data, new Date().toISOString())
+    : null;
 
   const poll = useCallback(
     (txId: string, caseId: string) => {
@@ -194,8 +201,9 @@ function Inner() {
   }, [account, target, txHash, claim, poll]);
 
   const frozen = Boolean(proof.data?.frozen);
+  const freezeKind = freezeState?.kind ?? (frozen ? "armed" : "never-armed");
+  const armedNow = freezeKind === "armed";
   const expires = proof.data?.expires_at ?? "";
-  const expired = expires ? new Date(expires).getTime() <= Date.now() : false;
 
   return (
     <main>
@@ -211,6 +219,20 @@ function Inner() {
       </header>
 
       <div style={{ display: "grid", gap: 16 }}>
+        <section className="card">
+          <div className="eyebrow">What changed since the accepted version</div>
+          <ul style={{ marginTop: 10, paddingLeft: 18, fontSize: "var(--t-sm)" }}>
+            {whatsNew.map((item) => (
+              <li key={item} style={{ marginTop: 4 }}>
+                {item}
+              </li>
+            ))}
+          </ul>
+          <p className="sub" style={{ fontSize: "var(--t-xs)", marginTop: 10 }}>
+            The contract is the same project evolved, not a restart. The accepted v1 stays
+            documented as the earlier version at its address.
+          </p>
+        </section>
         <Problem />
         <HeroRun />
         <Pivot />
@@ -335,18 +357,26 @@ function Inner() {
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 14, alignItems: "center" }}>
               <span className="pill"
                 style={{
-                  background: frozen && !expired ? "var(--v-confirmed-bg)" : "var(--v-false-bg)",
-                  color: frozen && !expired ? "var(--v-confirmed)" : "var(--v-false)",
+                  background: armedNow ? "var(--v-confirmed-bg)" : "var(--v-false-bg)",
+                  color: armedNow ? "var(--v-confirmed)" : "var(--v-false)",
                 }}>
-                {frozen && !expired ? "FROZEN" : "NOT FROZEN"}
+                {armedNow ? "FROZEN" : freezeKind === "expired" ? "EXPIRED — SELF-LIFTED" : "NOT FROZEN"}
               </span>
               {frozen ? (
                 <span className="mono sub">
                   expires_at {expires}
-                  {expired ? " — window closed, lifts itself" : ""}
+                  {armedNow ? "" : " — window closed, lifted itself"}
                 </span>
               ) : null}
             </div>
+
+            {checkedProof ? (
+              <div className="card-quiet" style={{ marginTop: 14, fontSize: "var(--t-xs)" }}>
+                <div className="sub">Adjudication audit (v2 record)</div>
+                <div className="mono" style={{ marginTop: 6 }}>target binding: {checkedProof.binding}</div>
+                <div className="mono">evidence verified by consensus: {String(checkedProof.verified)}</div>
+              </div>
+            ) : null}
 
             <hr className="rule" style={{ margin: "16px 0" }} />
             <EvidenceGrid e={proof.data.evidence} />

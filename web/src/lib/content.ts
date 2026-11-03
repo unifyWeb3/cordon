@@ -65,9 +65,10 @@ export const howItWorks = {
 		},
 		{
 			n: "4",
-			title: "Validators compare one enum",
-			body: "Each re-runs the leader independently and compares the verdict only. Reasoning " +
-				"is stored and never compared — two models never write the same sentence.",
+			title: "Validators compare verdict and evidence, never the reasoning",
+			body: "Each re-runs the leader independently and compares the verdict and the stable-field " +
+				"fingerprint. Reasoning is stored and never compared — two models never write the " +
+				"same sentence.",
 		},
 		{
 			n: "5",
@@ -84,14 +85,25 @@ export const assurances = [
 		note: "Verdicts are checked against measured chain data, not a narrative.",
 	},
 	{
-		claim: "The verdict enum is compared across validators; the reasoning never is",
-		note: "Proved by a test: same enum with a completely different rationale still agrees.",
+		claim: "Validators compare the verdict and the evidence fingerprint, never the reasoning",
+		note: "Proved by a test: same enum with a completely different rationale still agrees. " +
+			"A leader that invents a digest does not reach consensus.",
 	},
 	{
 		claim: "A wrong freeze expires on its own — no human has to undo it",
-		note: "Verified on a live chain: withdrawals reverted `paused`, then succeeded with " +
-			"nothing sent.",
+		note: "A pure read of the deadline: expiry needs no unfreeze call. " +
+			"The IC-side window was observed live on 2026-11-03; pool-side expiry is engineered " +
+			"the same way (a pure read of frozenUntil) and has not been timed on a live pool.",
 	},
+] as const;
+
+export const whatsNew = [
+	"the stored evidence fingerprint is checked by consensus, not just written by the leader",
+	"a transaction that did not touch the named target is refused before the model is asked",
+	"verdicts from caller-supplied (digest) evidence can no longer arm a freeze",
+	"one live adjudicated freeze per target — a repeated submission can never double-arm",
+	"`verdict_bundle()` — one canonical read for protocols, relays and audit tools",
+	"the adjudication window was observed live to expiry on 2026-11-03",
 ] as const;
 
 /**

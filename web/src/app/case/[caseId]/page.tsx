@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { CONTRACT_ADDRESS, TARGET_CHAIN_EXPLORER } from "@/lib/genlayer";
 import { readCase } from "@/lib/chain";
 import type { Proof } from "@/lib/types";
+import { deriveFreezeState, evidenceCheck } from "@/lib/case-state";
 
 /**
  * A shareable per-case artefact: one link that shows a single verdict with its evidence.
@@ -81,6 +82,16 @@ export default async function CasePage({
 
   const proof = res.value as Proof;
   const e = proof.evidence;
+  const freezeState = deriveFreezeState(proof, new Date().toISOString());
+  const checked = evidenceCheck(proof);
+  const freezeLabel =
+    freezeState.kind === "armed"
+      ? "armed — paused until the window closes"
+      : freezeState.kind === "expired"
+        ? "window closed — lifted itself"
+        : freezeState.kind === "lifted"
+          ? "reaped after the window closed"
+          : "never armed";
 
   const rows: [string, string][] = [
     ["Transaction found", e.tx_found ? "yes" : "no"],
@@ -131,8 +142,12 @@ export default async function CasePage({
       <section className="card" style={{ marginTop: 16 }}>
         <div className="eyebrow">Freeze</div>
         <dl className="kv" style={{ marginTop: 12 }}>
-          <dt>Frozen</dt>
-          <dd>{proof.frozen ? "yes" : "no"}</dd>
+          <dt>State</dt>
+          <dd>{freezeLabel}</dd>
+          <dt>Target binding</dt>
+          <dd className="mono">{checked.binding}</dd>
+          <dt>Evidence verified by consensus</dt>
+          <dd>{String(checked.verified)}</dd>
           <dt>expires_at</dt>
           <dd className="mono">{proof.expires_at || "&#8212;"}</dd>
           <dt>unfrozen_at</dt>
