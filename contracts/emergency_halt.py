@@ -21,6 +21,26 @@ here because the reduction has to run inside the nondet block anyway: the leader
 validator fetch independently, so a digest computed off-chain and fetched over HTTP would simply
 introduce a second thing that can differ between them.
 
+What changed in v2 (the milestone delta over v1):
+
+  1. Evidence is now consensus-checked. leader_fn returns the stable-field digest;
+     validator_fn re-derives it and disagrees unless the fingerprints match. v1 compared
+     only the verdict enum, so the stored digest was never verified.
+  2. The target-binding gate runs inside leader_fn BEFORE the model and bypasses it: if the
+     fetched transaction did not touch the claimed target, the verdict is
+     INSUFFICIENT_EVIDENCE with a fixed rationale and the model is never asked. v1 applied
+     the same downgrade after the fact, so which layer refused was undistinguishable.
+  3. Digest evidence mode can never arm a freeze: a CONFIRMED_EXPLOIT from evidence the
+     contract did not fetch is downgraded at the record layer.
+  4. `evidence_url` supplied by a caller is ignored in jsonrpc mode.
+  5. case_id / target / tx_hash are shape-checked before any storage write.
+  6. At most one live adjudicated freeze per target in this contract (`active_freeze_by_target`).
+  7. `verdict_bundle()`: one canonical read-only object for a third-party protocol or attester.
+  8. `stats().version` reports which contract this is.
+
+Boundaries unchanged on purpose: MAX_FREEZE_SECONDS, the enum, the anti-equivocation field
+set, the off-chain delivery design, and the absence of a freeze path inside this contract.
+
 Equivocation discipline (R2 in the discovery notes):
   * leader and validators fetch independently, so nothing volatile may cross the boundary.
   * ``leader_fn`` returns ONLY the verdict enum plus rationale. Never the raw response.
@@ -53,6 +73,33 @@ EVIDENCE_SCHEMA = "emergency-halt/evidence@1"
 
 # A freeze is time-boxed and never longer than this. A wrong verdict must be cheap.
 MAX_FREEZE_SECONDS = 3600
+
+# Contract version of this source. v2 is the first deployment whose record is checked by
+# consensus rather than merely written by it. Reported by stats() so a caller never has to
+# guess which rule set decided a verdict.
+CONTRACT_VERSION = 2
+
+# Why a record was or was not allowed to arm its freeze. One of these strings is stored on
+# every record, so the binding decision can be audited without reading the code path.
+BINDING_BOUND = "bound"
+BINDING_UNVERIFIED = "unverified"
+BINDING_MISMATCH = "refused:target_mismatch"
+BINDING_DIGEST_MODE = "refused:digest_mode"
+BINDING_FREEZE_ACTIVE = "refused:freeze_active"
+BINDING_EVIDENCE = "refused:evidence_unverified"
+
+# Returned verbatim as the rationale when the contract refuses at the binding gate. Fixed text
+# on purpose: consensus compares verdicts, and a byte-identical rationale cannot equivocate.
+BINDING_RATIONALE = (
+	"contract-target-binding: the fetched transaction did not touch the claimed target"
+)
+
+# Same reason, for the three post-consensus refusals.
+REFUSAL_RATIONALE = {
+	BINDING_DIGEST_MODE: "contract-config: verdict came from submitter-supplied evidence (digest mode); refusing to arm",
+	BINDING_FREEZE_ACTIVE: "contract-policy: a live adjudicated freeze for this target already holds; refusing to arm a second one",
+	BINDING_EVIDENCE: "contract-verify: the stored evidence digest could not be verified; refusing to arm",
+}
 
 
 # --------------------------------------------------------------------------------------
@@ -132,6 +179,14 @@ class Proof:
 	frozen: bool
 	expires_at: str
 	unfrozen_at: str
+
+	# Why this record was or was not allowed to arm its freeze. `bound` means every
+	# deterministic rule passed; anything else names the rule that refused. Stored so the
+	# binding decision can be audited without re-deriving it from the code path.
+	target_binding: str
+	# True only when all deterministic checks passed (the freeze could arm). Not itself a
+	# consensus: consensus already happened before this record was written.
+	evidence_verified: bool
 
 
 class Target:
@@ -304,6 +359,61 @@ def _as_int(value: object) -> int | None:
 	return None
 
 
+_HEX = "0123456789abcdef"
+
+
+def _is_hex_string(value: object, length: int | None = None) -> bool:
+	"""True for a string of `hex digits`, optionally of an exact length."""
+	if not isinstance(value, str):
+		return False
+	text = value[2:] if value[:2].lower() == "0x" else value
+	if length is not None and len(text) != length:
+		return False
+	return bool(text) and all(c in _HEX or c in _HEX.upper() for c in text)
+
+
+def _is_zero_address(value: str) -> bool:
+		return set(value[2:].lower()) <= {"0"}
+
+
+def validate_case_id(case_id: object) -> str | None:
+	"""Return an error message if `case_id` is not a safe key, else None.
+
+	Keeps one rule per submission: keys become storage keys, and an unbounded caller must not
+	get an unbounded key. Written without regexes so it cannot fail on a regex engine the
+	sandbox does not provide.
+	"""
+	if not isinstance(case_id, str):
+		return "invalid case_id: must be a string"
+	if not (1 <= len(case_id) <= 64):
+		return "invalid case_id: must be 1-64 characters"
+	first = case_id[0]
+	if first not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+		return "invalid case_id: must start with a letter or digit"
+	for ch in case_id:
+		if ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-":
+			return "invalid case_id: only letters, digits, '.', '_' and '-' are allowed"
+	return None
+
+
+def validate_target(target: object) -> str | None:
+	if not isinstance(target, str):
+		return "invalid target: must be a string"
+	if not _is_hex_string(target, 40):
+		return "invalid target: must be 0x followed by 40 hex characters"
+	if _is_zero_address(target):
+		return "invalid target: the zero address cannot be a protocol"
+	return None
+
+
+def validate_tx_hash(tx_hash: object) -> str | None:
+	if not isinstance(tx_hash, str):
+		return "invalid tx_hash: must be a string"
+	if not _is_hex_string(tx_hash, 64):
+		return "invalid tx_hash: must be 0x followed by 64 hex characters"
+	return None
+
+
 def _band_int(value: object, edges: tuple) -> str:
 	"""Bucket a number into a named band.
 
@@ -335,7 +445,9 @@ def derive_digest(payload: dict) -> dict:
 	traces = payload.get("traces")
 	traces = traces if isinstance(traces, list) else []
 
-	selectors = [str(t.get("selector", "")) for t in traces if isinstance(t, dict)]
+	# Case-insensitive comparison: some nodes return checksummed hex where others return
+	# lowercase, and two honest fetches must not equivocate on that.
+	selectors = [str(t.get("selector", "")).lower() for t in traces if isinstance(t, dict) and t.get("selector") is not None]
 	repeated = sorted({s for s in selectors if selectors.count(s) > 1 and s})
 
 	return {
@@ -384,7 +496,7 @@ def derive_digest_from_rpc(receipt: object, tx: object) -> dict:
 	receipt = receipt
 	tx = tx if isinstance(tx, dict) else {}
 
-	status_hex = str(receipt.get("status", "0x0"))
+	status_hex = str(receipt.get("status", "0x0")).lower()
 	try:
 		status_int = int(status_hex, 16)
 	except ValueError:
@@ -398,10 +510,10 @@ def derive_digest_from_rpc(receipt: object, tx: object) -> dict:
 			continue
 		t = entry.get("topics")
 		if isinstance(t, list) and t:
-			topics.append(str(t[0]))
+			topics.append(str(t[0]).lower())
 	repeated = sorted({t for t in topics if topics.count(t) > 1})
 
-	raw_input = str(tx.get("input") or tx.get("data") or "")
+	raw_input = str(tx.get("input") or tx.get("data") or "").lower()
 
 	return {
 		"schema": EVIDENCE_SCHEMA,
@@ -569,6 +681,9 @@ class EmergencyHalt(gl.Contract):
 	case_ids: DynArray[str]
 	submit_count: u256
 	freeze_count: u256
+	# Target (lowercased) -> the case currently holding a live adjudicated freeze for it. The
+	# value is "" for a slot that has been freed. A stale entry is treated as free on read.
+	active_freeze_by_target: TreeMap[str, str]
 
 	def __init__(
 		self,
@@ -636,15 +751,32 @@ class EmergencyHalt(gl.Contract):
 		if missing:
 			raise gl.vm.UserError(f"missing required fields: {','.join(missing)}")
 
+		# Shape first, then state. Nothing is written to storage until every field passes.
+		for check, value in (
+			(validate_case_id, parsed.get("case_id")),
+			(validate_target, parsed.get("target")),
+			(validate_tx_hash, parsed.get("tx_hash")),
+		):
+			err = check(value)
+			if err:
+				raise gl.vm.UserError(err)
+
 		case_id = str(parsed["case_id"]).strip()
 		if case_id in self.proofs:
 			raise gl.vm.UserError("case_id already submitted")
 
-		claim = str(parsed["claim"])[:2000]
+		claim = str(parsed["claim"]).strip()[:2000]
+		if not claim:
+			raise gl.vm.UserError("missing required fields: claim")
 		target = str(parsed["target"]).strip()
 		tx_hash = str(parsed["tx_hash"]).strip()
 
-		evidence_url = str(parsed.get("evidence_url") or self._resolve_evidence_url(tx_hash))
+		# In jsonrpc mode the contract fetches from the constructor-configured source. An
+		# attacker-supplied `evidence_url` is ignored here, not honoured.
+		if self.evidence_mode == "jsonrpc":
+			evidence_url = self._resolve_evidence_url(tx_hash)
+		else:
+			evidence_url = str(parsed.get("evidence_url") or self._resolve_evidence_url(tx_hash))
 
 		self._adjudicate(case_id, target, tx_hash, claim, evidence_url)
 		return case_id
@@ -664,6 +796,7 @@ class EmergencyHalt(gl.Contract):
 		tx_hash_local = tx_hash
 		mode_local = self.evidence_mode
 		rpc_url_local = self.evidence_rpc_url
+		target_local = target.strip().lower()
 
 		def leader_fn() -> dict:
 			# The gl.nondet.web call is deliberately inline rather than delegated to a
@@ -699,6 +832,21 @@ class EmergencyHalt(gl.Contract):
 				res = gl.nondet.web.get(evidence_url_local)
 				digest = digest_from_response(res.status, res.body)
 
+			# The binding gate. It runs BEFORE the model and is not influenced by it: if the
+			# fetched transaction's destination is not the claimed target, the verdict is
+			# INSUFFICIENT_EVIDENCE and the model is never asked. A claim about one pool
+			# cannot be adjudicated from a transaction that went to another.
+			to_addr = ""
+			if isinstance(digest, dict):
+				to_addr = str(digest.get("tx_to", "") or "").strip().lower()
+			if to_addr and to_addr != target_local:
+				return {
+					"verdict": INSUFFICIENT_EVIDENCE,
+					"rationale": BINDING_RATIONALE,
+					"digest": digest,
+					"binding_refused": BINDING_MISMATCH,
+				}
+
 			prompt = build_prompt(claim_local, digest)
 			raw = gl.nondet.exec_prompt(prompt, response_format="json")
 			if not isinstance(raw, dict):
@@ -709,29 +857,44 @@ class EmergencyHalt(gl.Contract):
 			verdict = _extract_verdict(raw)
 			if verdict is None:
 				verdict = INSUFFICIENT_EVIDENCE
-			# `digest` rides along for the public record only. It is never compared --
-			# comparing the enum alone is what stops consensus stalling.
+			# `digest` rides along for the record and is verified by the validator.
+			# Rationale is stored and never compared, so it cannot stall consensus.
 			return {
 				"verdict": verdict,
 				"rationale": _extract_rationale(raw),
 				"digest": digest,
+				"binding_refused": "",
 			}
 
 		def validator_fn(leader_result: object) -> bool:
-			# Partial Field Matching (Pattern 1). Only the enum is compared: reasoning
-			# written by two different models will never match, and comparing it would
-			# guarantee a consensus stall.
+			# Partial Field Matching: verdict and evidence, never the reasoning. A model
+			# that narrates the same case differently will never match, so comparing prose
+			# guarantees a consensus stall -- but the stable fields of a transaction do
+			# match, so they are exactly what consensus can be asked to agree on.
 			if not isinstance(leader_result, gl.vm.Return):
 				return False
-			leader_verdict = _extract_verdict(leader_result.calldata)
+			calldata = leader_result.calldata
+			if not isinstance(calldata, dict):
+				return False
+			leader_verdict = _extract_verdict(calldata)
 			if leader_verdict is None:
 				return False
+			leader_digest = calldata.get("digest")
+			if not isinstance(leader_digest, dict) or not leader_digest:
+				return False
+			leader_fingerprint = digest_signature(leader_digest)
+
 			try:
 				own = leader_fn()
 			except BaseException:  # noqa: BLE001
 				return False
 			own_verdict = _extract_verdict(own)
 			if own_verdict is None:
+				return False
+			own_digest = own.get("digest") if isinstance(own, dict) else None
+			if not isinstance(own_digest, dict) or not own_digest:
+				return False
+			if digest_signature(own_digest) != leader_fingerprint:
 				return False
 			return own_verdict == leader_verdict
 
@@ -762,23 +925,52 @@ class EmergencyHalt(gl.Contract):
 		digest = digest if isinstance(digest, dict) else {}
 		evidence = Evidence.from_digest(evidence_url, digest)
 
-		# Target binding. `target` is what the submitter *claimed*; `tx_to` is the address the
-		# fetched transaction actually touched. A CONFIRMED_EXPLOIT verdict on a transaction
-		# that never called the named pool is not evidence about that pool, so it is downgraded
-		# to INSUFFICIENT_EVIDENCE rather than armed. A mismatch is a verdict input, not an
-		# error, so it does not raise.
-		#
-		# Limitation worth stating: in `digest` mode the submitter supplies `to` along with every
-		# other digest field, so this check is only chain-enforced in `jsonrpc` mode. That is
-		# why `deploy/attest.py` refuses to sign any digest-mode record.
+		# The binding gate has already run in leader_fn; this re-derives its decision from the
+		# stored evidence alone, so the record's `target_binding` is a property of the data
+		# rather than of the path that produced it.
 		target_norm = target.strip().lower()
-		if verdict == CONFIRMED_EXPLOIT and evidence.tx_to != target_norm:
+		fetched_to = str(digest.get("tx_to", "") or "").strip().lower()
+		tx_found = bool(digest.get("tx_found", False))
+
+		# A verdict that came off an unverifiable digest cannot arm anything.
+		if not digest or not isinstance(digest, dict) or "schema" not in digest:
 			verdict = INSUFFICIENT_EVIDENCE
+			binding = BINDING_EVIDENCE
+		# A transaction that did not touch the claimed target is not evidence about it.
+		elif fetched_to and fetched_to != target_norm:
+			binding = BINDING_MISMATCH
+			if verdict == CONFIRMED_EXPLOIT:
+				verdict = INSUFFICIENT_EVIDENCE
+		# In digest mode the submitter supplies `to` and every other evidence field. A
+		# verdict from that path is never good enough to arm a freeze, whoever confirmed it.
+		elif self.evidence_mode != "jsonrpc":
+			binding = BINDING_DIGEST_MODE
+			if verdict == CONFIRMED_EXPLOIT:
+				verdict = INSUFFICIENT_EVIDENCE
+		# One live adjudicated freeze per target in this contract. A second arm for the same
+		# target waits for the first to expire or to be reaped; it never extends it.
+		elif verdict == CONFIRMED_EXPLOIT and self._active_case_for(target_norm):
+			verdict = INSUFFICIENT_EVIDENCE
+			binding = BINDING_FREEZE_ACTIVE
+		elif not tx_found:
+			binding = BINDING_UNVERIFIED
+		else:
+			binding = BINDING_BOUND
+
+		if verdict == INSUFFICIENT_EVIDENCE:
+			# Only override the prose when a contract gate refused. When the model itself
+			# answered INSUFFICIENT_EVIDENCE for a case the contract did let it touch, the
+			# model's rationale is the record and stays as written.
+			if binding == BINDING_MISMATCH:
+				rationale = BINDING_RATIONALE
+			elif binding in REFUSAL_RATIONALE:
+				rationale = REFUSAL_RATIONALE[binding]
 
 		frozen = verdict == CONFIRMED_EXPLOIT
 		expires_at = _iso_shift(now, int(self.default_freeze_seconds)) if frozen else ""
 		if frozen:
 			self.freeze_count = u256(int(self.freeze_count) + 1)
+			self.active_freeze_by_target[target_norm] = case_id
 
 		proof = Proof(
 			case_id=case_id,
@@ -799,6 +991,8 @@ class EmergencyHalt(gl.Contract):
 			frozen=frozen,
 			expires_at=expires_at,
 			unfrozen_at="",
+			target_binding=binding,
+			evidence_verified=(binding == BINDING_BOUND),
 		)
 		self.proofs[case_id] = proof
 		self.case_ids.append(case_id)
@@ -824,6 +1018,22 @@ class EmergencyHalt(gl.Contract):
 
 	# ---------------------------------------------------------------- expiry (M2)
 
+	def _active_case_for(self, target_norm: str) -> str:
+		"""The case currently holding a live adjudicated freeze for `target`, or "".
+
+		A stored entry whose case is unarmed, gone, or past its window counts as free. Never
+		trusts the entry itself, only the proof it names.
+		"""
+		held = self.active_freeze_by_target.get(target_norm)
+		if not held:
+			return ""
+		proof = self.proofs.get(held)
+		if proof is None or not proof.frozen:
+			return ""
+		if _window_closed(proof.expires_at):
+			return ""
+		return held
+
 	@gl.public.write
 	def reap_expired(self, case_id: str) -> bool:
 		"""Lift a freeze whose window has closed. Needs no human and no permission.
@@ -840,6 +1050,10 @@ class EmergencyHalt(gl.Contract):
 
 		proof.frozen = False
 		proof.unfrozen_at = _iso_now()
+		# Free the active freeze slot for this target if it was this case.
+		target_norm = proof.target.strip().lower()
+		if self.active_freeze_by_target.get(target_norm) == case_id:
+			self.active_freeze_by_target[target_norm] = ""
 		# No EVM emit here either, and for the same reason as `_record`: clearing a freeze
 		# needs no signature, but an `unfreeze` the contract cannot deliver would read as a
 		# successful lift while the pool stayed frozen. `isFrozen()` on the target is a pure
@@ -885,6 +1099,54 @@ class EmergencyHalt(gl.Contract):
 		return self.case_ids
 
 	@gl.public.view
+	def verdict_bundle(self, case_id: str) -> dict:
+		"""One canonical object a third party can act on, without two calls.
+
+		Read-only. Everything here is already public; the bundle exists so a protocol or an
+		attester does not have to join the proof record to a second source of truth. `expires_at_epoch`
+		is computed by this contract, not by the caller, so the deadline is identical
+		everywhere it is consumed.
+		"""
+		proof = self.proofs.get(case_id)
+		if proof is None:
+			raise gl.vm.UserError("unknown case_id")
+		expires_at = getattr(proof, "expires_at", "")
+		try:
+			expires_epoch = _epoch(expires_at) if expires_at else 0
+		except Exception:  # noqa: BLE001 -- an unset/garbage stamp exports as 0, never as a date
+			expires_epoch = 0
+		active_case = self._active_case_for(str(proof.target).strip().lower())
+		return {
+			"version": CONTRACT_VERSION,
+			"case_id": proof.case_id,
+			"target": proof.target,
+			"tx_hash": proof.tx_hash,
+			"claim": proof.claim,
+			"verdict": proof.verdict,
+			"finalized": True,
+			"frozen": bool(proof.frozen),
+			"freeze_armed": bool(proof.frozen) and not _window_closed(proof.expires_at),
+			"expires_at": proof.expires_at,
+			"expires_at_epoch": expires_epoch,
+			"submitted_at": proof.submitted_at,
+			"evidence_mode": proof.evidence_mode,
+			"evidence_signature": proof.evidence_signature,
+			"evidence_verified": bool(getattr(proof, "evidence_verified", False)),
+			"target_binding": str(getattr(proof, "target_binding", "unknown")),
+			"active_freeze_case": active_case,
+			"evidence": {
+				"tx_found": proof.evidence.tx_found,
+				"receipt_ok": proof.evidence.receipt_ok,
+				"value_band": proof.evidence.value_band,
+				"log_band": proof.evidence.log_band,
+				"input_selector": proof.evidence.input_selector,
+				"selectors": proof.evidence.selectors,
+				"repeated_selectors": proof.evidence.repeated_selectors,
+				"tx_to": proof.evidence.tx_to,
+			},
+		}
+
+	@gl.public.view
 	def stats(self) -> dict:
 		return {
 			"submits": int(self.submit_count),
@@ -893,4 +1155,5 @@ class EmergencyHalt(gl.Contract):
 			"owner": self.owner,
 			"evidence_url_template": self.evidence_url_template,
 			"default_freeze_seconds": int(self.default_freeze_seconds),
+			"version": CONTRACT_VERSION,
 		}

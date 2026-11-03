@@ -619,3 +619,26 @@ Also: source-audit tests are the only way to prove an *absence* (no owner pause,
 `frozenUntil`, no signing in the relay). `test_the_only_writers_of_frozenUntil_are_the_attested_
 _path_and_unfreeze` parses the Solidity and enumerates every assignment; a behavioural test can
 only cover the calls someone thought of.
+
+## 2026-11-03 — Milestone 1 **scoping, audit, build, live proof (in progress)**
+
+Session resumed. `baseline-accepted` tagged at `238be54a...`. Status log (kept across drops):
+
+- **Stage 0 DONE.** Research: docs.genlayer.com (networks page `last_updated 2026-10-20`; Bradbury Phase 2 chain 4221 is the current production-like testnet, GenLayer Chain RPC `https://rpc.testnet-chain.genlayer.com`, wallet wallet `stakegen.com`, faucet `testnet-faucet.genlayer.foundation`, verify genesis/AddressManager before funding; Studionet 61999 still hosted stable at `https://studio.genlayer.com/api`). Studionet verified live 2026-11-03 from this host: `eth_chainId`→`0xf22f`, `sim_fundAccount`→200 with a tx hash, `gen_getContractSchema` on the baseline IC → 11 methods, `eth_blockNumber` OK, `gen_getContractCode` base64 sha256 `813dc897...` == file sha256 (32,289 bytes, exact match).
+- **Studionet is not an EVM.** Verified: `eth_sendRawTransaction` returns a GenLayer tx (status FINALIZED, `blockNumber 0x0`, GenLayer logs, `contractAddress null`), `eth_getCode` for the IC returns `0x`, `eth_gasPrice` = 0x0. There is no EVM deployment target at 61999 — a new pool still needs Base Sepolia gas.
+- Tooling probe: genvm-linter **0.11.0** (2026-06-04) `genvm-lint check contracts/emergency_halt.py` → `✓ Lint passed (3 checks)`, `Validation passed`, methods 11, EXIT 0 (needs a 128.6 MB artifact download; the 0.10.0 404 is fixed in the tool). genlayer-test current is 0.29.2 (pins genlayer-py<0.17); repo keeps 0.28.0 (pins 0.9.0) deliberately. genlayer-js stable 1.1.8 (rc 2.0.0-rc.2 since 2026-10-19; 1.1.8 still correct). genlayer-py stable 0.18.0; rc 0.19.0-rc.2. genlayer-studio v0.123.0-rc.7. Portal re-scraped 2026-11-03: Milestone rubric strings recorded in AUDIT-M1 §1.
+- Portal/validation environment: node 18+ contract not satisfied by host (host has none; toolchain installed in /tmp/opencode), Python host is 3.14, 3.12 installed via uv in /tmp/opencode/pythons.
+- **AUDIT DONE** — `state/AUDIT-M1.md`. 16 limits; hostile audit. Fixable now: target binding after the model, digest unverified by consensus, digest-mode freeze, submitter SSRF, no input validation, no per-target arm uniqueness, expiry unobserved, addresses unpinned, BuildersClaw in README, untested deriveCaseState. Not fixable here: single attester (needs Base Sepolia gas + inaccessible `/root/cordon/.env`), EVM threshold upgrade, strict EIP-712 verified pool, relay withholding, two-clock mirror.
+- **PLAN DONE** — `state/MILESTONE-PLAN.md`. Chosen: option B (IC v2), a concrete list of 11 items; the rejected options hang on their strongest argument. Frozen scope.
+- **DESIGN DONE** — `state/DESIGN-m1.md`. Red-team matrix R1–R20.
+- Environment reality that shaped the milestone: no readable Base Sepolia key; no git credentials; no gh; no Vercel token; Studionet fully usable. **Do not attempt funding tricks; record, continue.**
+
+### Build progress (not yet tagged/committed)
+
+- `contracts/emergency_halt.py` evolved in place → CONTRACT_VERSION=2: consensus now compares verdict+digest fingerprint; deterministic pre-model binding gate (exec_prompt never called on mismatch); digest-mode CONFIRMED downgraded and recorded; caller `evidence_url` ignored in jsonrpc mode; case_id/target/tx_hash shape validation before write; `active_freeze_by_target` one-live-arm rule (freed on reap/expiry); `verdict_bundle()` view; `stats().version`; digest payload casing normalized (topics/status/to/input lowercased); BINDING_* record fields.
+- Test-suite rewrites in flight: `tests/direct/conftest.py` (halt fixture now jsonrpc; `jsonrpc_body()` helper), `test_consensus_gate.py` rebuilt around the verdict+fingerprint rule, new `tests/direct/test_v2_contract.py` (binding gate, digest-mode refusal + positive control, active-freeze rule, validation, bundle, casing stability). Baseline suite and v2 suite must both pass; node/solc required for the EVM tests (demo-target/node_modules installed 2026-11-03 npm).
+
+### Blockers / supersession of assumptions
+
+- Baseline deployer key at `/root/cordon/.env` is unreadable (uid mismatch); Base Sepolia deployer `0x725Cd4d9E1fA6Cbcd7D49972415531AD5A793ad7` still holds ~0.000663 ETH (read 2026-11-03) but no key. Any new pool = faucet = human action.
+- `git push` cannot run (no credentials; `gh` uninstalled) — Stage 8 publish will be attempted and reported BLOCKED, not faked. Web redeploy likewise blocked (no Vercel token/dashboard).

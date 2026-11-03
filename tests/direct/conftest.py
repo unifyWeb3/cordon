@@ -35,12 +35,51 @@ EXPLOIT_URL = "https://evidence.test/exploit"
 BENIGN_URL = "https://evidence.test/benign"
 MISSING_URL = "https://evidence.test/nonexistent"
 
+# v2 is exercised through the JSON-RPC path: that is the only path that can arm a freeze.
+RPC_URL = "https://base-sepolia-rpc.publicnode.com"
+
+
+def jsonrpc_body(case_name: str) -> str:
+    """A batched JSON-RPC reply whose `to` is the pool these fixtures called.
+
+    One receipt and one transaction, exactly the two calls the contract makes. The log
+    topics are derived from the fixture's selectors so the two modes agree on the semantic
+    content of the transaction, not on the bytes of the fixture container.
+    """
+    fixture = FIXTURES[case_name]
+    if case_name == "nonexistent":
+        return json.dumps([
+            {"jsonrpc": "2.0", "id": 1, "result": None},
+            {"jsonrpc": "2.0", "id": 2, "result": None},
+        ])
+    payload = fixture["payload"]
+    hex_placeholder = "23b872dd00000000000000000000000000000000000000000000000000000000"
+    logs = []
+    last_hex = hex_placeholder
+    for trace in payload.get("traces") or []:
+        selector = str(trace["selector"])
+        hexpart = selector[2:] if selector.startswith("0x") else selector
+        last_hex = hexpart
+        logs.append({"topics": ["0x" + (hexpart + "00" * 32)[:64]]})
+    receipt = {"status": "0x1", "logs": logs}
+    tx = {
+        "value": payload["receipt"].get("value", 0),
+        "input": "0x" + (last_hex + "00000000")[:8],
+        "from": "0x" + "cc" * 20,
+        "to": payload.get("to"),
+    }
+    return json.dumps([
+        {"jsonrpc": "2.0", "id": 1, "result": receipt},
+        {"jsonrpc": "2.0", "id": 2, "result": tx},
+    ])
+
+
 URL_FOR = {"real_exploit": EXPLOIT_URL, "benign": BENIGN_URL, "nonexistent": MISSING_URL,
            "injected": BENIGN_URL}
 
 
 def _web_mocks():
-    """Serve the recorded stage-1 payloads. The nonexistent case is a real HTTP 404."""
+    """Digest-mode evidence URLs, kept for digest-mode fixtures elsewhere."""
     return [
         (EXPLOIT_URL, 200, json.dumps(FIXTURES["real_exploit"]["payload"])),
         (BENIGN_URL, 200, json.dumps(FIXTURES["benign"]["payload"])),
@@ -95,14 +134,21 @@ def _llm_mocks():
 
 @pytest.fixture
 def halt(direct_vm, direct_deploy):
-    """Deployed contract with evidence + model mocks registered."""
-    for url, status, body in _web_mocks():
-        direct_vm.mock_web(url, {"method": "GET", "status": status, "body": body})
+    """Deployed contract in JSON-RPC mode -- the only path that can arm a freeze.
+
+    The digest-mode refusal path is exercised separately by its own fixture in
+    test_v2_contract.py, so that the arming path in these tests is never the digest path.
+    """
+    for case_name in ("real_exploit", "benign", "nonexistent", "injected"):
+        direct_vm.mock_web(RPC_URL, {"method": "POST", "status": 200,
+                                     "body": jsonrpc_body(case_name)})
     for pattern, response in _llm_mocks():
         direct_vm.mock_llm(pattern, response)
 
     contract = direct_deploy(CONTRACT, owner=OWNER,
-                             evidence_url_template="https://evidence.test/{tx_hash}",
+                             evidence_url_template="",
+                             evidence_mode="jsonrpc",
+                             evidence_rpc_url=RPC_URL,
                              sdk_version=SDK_VERSION)
     direct_vm.sender = OWNER
     return contract
