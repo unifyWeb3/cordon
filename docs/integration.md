@@ -20,6 +20,12 @@ A deployed GenLayer Intelligent Contract that:
   acts on a signed attestation carried by an off-chain relay (§5), and can only ever pause for
   the deadline the record states.
 
+The same record is also exposed as **one object**, `verdict_bundle(case_id)` — version, case,
+target, transaction hash, verdict, the window's canonical epoch (`expires_at_epoch`), the
+evidence fingerprint, and why the adjudication was accepted or refused (`target_binding`).
+A protocol, relay or audit tool that only needs to consume a verdict reads that one call
+instead of joining `get_verdict`, `get_evidence` and `is_frozen` by hand.
+
 Permissioning is a deployment choice: submit a transaction from your own address and read
 `submitter` on the record, or expose it fully and accept that anyone can propose. The
 contract does not restrict who may submit.
@@ -373,22 +379,7 @@ protocol can tolerate a shorter window, raise it if 15 minutes is not enough to 
   one selector, event-topic counts, two magnitude bands). For real money, feed it a prepared
   evidence bundle via `digest` mode and extend `derive_digest` for your protocol.
 
-## 8. Comparison with the nearest GenLayer projects
-
-The organiser listed the emergency-halt slot as *"No live project yet."* Nearest neighbours:
-
-| Project | What it does | How this differs |
-|---|---|---|
-| **AutoBounty** (1000-pt Track Winner) | Self-executing bounty layer; GenLayer verifies the work, Avalanche holds the funds | Escrow and payout. No freeze authority problem. |
-| **BuildersClaw** (2000-pt Grand Prize) | Two-stage hackathon judging with escrow and payouts end to end | Judgement, not intervention. Same two-stage *shape*, different action: it scores, this freezes. |
-| **GHBounty** | Open-source bounties released on verified work | Bounty release. |
-| **MergeProof** | Staked review and settlement on pull requests | Review settlement. |
-
-Common thread: they resolve **payment**. This resolves **intervention** — specifically, who is
-allowed to pull a plug on a live protocol, and what happens when they are wrong. None of them
-carries a self-expiring, consensus-gated freeze. The live projects we found do not include one.
-
-## 9. Honest gaps
+## 8. Honest gaps
 
 - EVM delivery does not work on the current GenLayer stack, so it is done off-chain by two
   programs. The split matters: the **attester** holds the only key that can authorise a freeze

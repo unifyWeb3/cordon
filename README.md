@@ -74,10 +74,8 @@ STAGE 3  retention
   verdict, rationale, evidence, expires_at and every tx hash, all publicly readable
 ```
 
-This is the shape that won BuildersClaw its 2000-point Grand Prize: *"The top contenders are
-sent to GenLayer for the final on-chain verdict. This keeps broad repo analysis fast, makes
-the finalist ranking explainable, and still gives GenLayer final say for the highest-stakes
-winner decision."* Consensus belongs on the few irreversible decisions, not on every request.
+Consensus belongs on the few irreversible decisions, not on every request. This module
+adjudicates; it does not batch-approve every request.
 
 ### Why stable fields
 
@@ -320,12 +318,9 @@ security spend is real (~66,000 average private tier-1 audit vs ~6,548 via audit
 published figures, not a validated demand signal. Treat demand as a hypothesis.
 
 **7. The ecosystem overlap is not fully surveyed.**
-The organiser listed the "Emergency halt module" slot as *"No live project yet. The first team
-here sets the reference."* We could not enumerate the authenticated Project Explorer from this
-environment, and web search surfaced no existing GenLayer pause/circuit-breaker project — but
-"no result found" is not the same as "none exists." Closest ecosystem neighbours are
-AutoBounty (1000-pt Track Winner), BuildersClaw (2000-pt Grand Prize), GHBounty and
-MergeProof; the comparison against them is in `docs/integration.md`.
+We cannot enumerate the authenticated Project Explorer from this environment, and "no result
+found" is not the same as "none exists." This section names no projects; the repo does not depend
+on a comparison with any of them to make its case.
 
 ## Tested, and found broken
 
