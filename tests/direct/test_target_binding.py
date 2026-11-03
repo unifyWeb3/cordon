@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from conftest import CONTRACT, OWNER, SDK_VERSION, SUBMITTER, submit  # noqa: F401
+from conftest import CONTRACT, OWNER, SDK_VERSION, SUBMITTER, submit, bind_case
 from fixtures import TARGET
 
 OTHER_POOL = "0x" + "99" * 20
@@ -70,9 +70,10 @@ def test_target_match_is_case_insensitive(halt, direct_vm):
 
 @pytest.mark.parametrize("case_name", ["benign", "injected"])
 def test_non_confirmed_verdicts_are_unaffected_by_the_binding_rule(
-    halt, direct_vm, case_name
+    direct_vm, direct_deploy, case_name
 ):
     """The rule only gates CONFIRMED_EXPLOIT; FALSE_REPORT stays FALSE_REPORT."""
+    halt = bind_case(direct_vm, direct_deploy, case_name)
     submit(halt, direct_vm, case_name)
     assert halt.get_evidence(case_name).verdict == "FALSE_REPORT"
 

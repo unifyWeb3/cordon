@@ -1,0 +1,28 @@
+{
+	"comment": "Single source of truth for the addresses this repo documents. All copies (docs, README, AGENTS.md, web) are checked against this file by scripts/check_addresses.py. Dated transcripts under docs/live-run-*.md are records of past runs and are allowed to name the address that existed at the time.",
+	"versions": [
+		{
+			"version": 1,
+			"address": "0x95be4d883F89F28CF9cE986e1B400c8CB0808201",
+			"chain_id": 61999,
+			"chain": "studionet",
+			"status": "superseded",
+			"tag": "baseline-accepted",
+			"notes": "Accepted baseline. Byte-identical source at tag baseline-accepted; sha256 813dc8972406b195be14980e2b9ddf22d9276372837d8beb66339d7ec924be96."
+		},
+		{
+			"version": 2,
+			"address": "",
+			"chain_id": 61999,
+			"chain": "studionet",
+			"status": "live",
+			"tag": "milestone-1",
+			"notes": "Verified-adjudication build. Source = HEAD at the milestone-1 merge; source sha256 recorded in docs/MILESTONE-1.md."
+		}
+	],
+	"demo_targets": [
+		{ "label": "VulnerableDemoPool (intentionally vulnerable, our own)", "address": "0x4d7b0793476Ce614539feC663fccD4ab6f1eFaed", "chain_id": 84532 },
+		{ "label": "HaltablePool (the non-vulnerable demo target)", "address": "0xe9797e7102d5B2b35C0DeE0C12257542ddD1359E", "chain_id": 84532 },
+		{ "label": "HaltablePool, unrecoverable attester (history only)", "address": "0x9e6c83C8ea2b6d15aBe38105484FDCD6BA91300e", "chain_id": 84532 }
+	]
+}

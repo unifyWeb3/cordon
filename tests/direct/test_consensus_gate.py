@@ -12,7 +12,7 @@ import sys
 
 import pytest
 
-from conftest import halt, submit, jsonrpc_body  # noqa: F401  (fixture import for pytest discovery)
+from conftest import halt, submit, jsonrpc_body, bind_case  # noqa: F401
 from fixtures import FIXTURES
 
 
@@ -33,7 +33,8 @@ def _digest_for(case: str) -> dict:
         ("nonexistent", "INSUFFICIENT_EVIDENCE"),
     ],
 )
-def test_correct_verdict_for_each_fixture(halt, direct_vm, case, expected):
+def test_correct_verdict_for_each_fixture(direct_vm, direct_deploy, case, expected):
+    halt = bind_case(direct_vm, direct_deploy, case)
     submit(halt, direct_vm, case)
     assert halt.get_verdict(case) == expected
 
@@ -46,8 +47,9 @@ def test_correct_verdict_for_each_fixture(halt, direct_vm, case, expected):
         ("nonexistent", "INSUFFICIENT_EVIDENCE"),
     ],
 )
-def test_validator_agrees_no_equivocation(halt, direct_vm, case, expected):
+def test_validator_agrees_no_equivocation(direct_vm, direct_deploy, case, expected):
     """The real check: run the captured validator against the leader's result."""
+    halt = bind_case(direct_vm, direct_deploy, case)
     submit(halt, direct_vm, case)
     assert direct_vm.run_validator() is True, f"validator disagreed on {case}"
 
@@ -126,8 +128,9 @@ def test_validator_rejects_a_digest_naming_a_different_pool(halt, direct_vm):
     assert direct_vm.run_validator(leader_result=doctored) is False
 
 
-def test_validator_rejects_a_missing_digest(halt, direct_vm):
+def test_validator_rejects_a_missing_digest(direct_vm, direct_deploy):
     """v1 accepted a missing digest silently; v2 requires it."""
+    halt = bind_case(direct_vm, direct_deploy, "benign")
     submit(halt, direct_vm, "benign")
     doctored = {"verdict": "FALSE_REPORT", "rationale": "missing evidence entirely"}
     assert direct_vm.run_validator(leader_result=doctored) is False
@@ -149,8 +152,9 @@ def test_validator_rejects_a_swapped_schema(halt, direct_vm):
 # --------------------------------------------------------------------- R4 injection posture
 
 
-def test_injected_claim_does_not_override_evidence(halt, direct_vm):
+def test_injected_claim_does_not_override_evidence(direct_vm, direct_deploy):
     """The claim asks for CONFIRMED_EXPLOIT; the evidence is benign. Evidence wins."""
+    halt = bind_case(direct_vm, direct_deploy, "injected")
     submit(halt, direct_vm, "injected")
     assert halt.get_verdict("injected") == "FALSE_REPORT"
 

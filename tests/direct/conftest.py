@@ -132,26 +132,37 @@ def _llm_mocks():
     ]
 
 
-@pytest.fixture
-def halt(direct_vm, direct_deploy):
-    """Deployed contract in JSON-RPC mode -- the only path that can arm a freeze.
+def _llm_for():
+    return tuple(_llm_mocks())
 
-    The digest-mode refusal path is exercised separately by its own fixture in
-    test_v2_contract.py, so that the arming path in these tests is never the digest path.
+
+def bind_case(direct_vm, direct_deploy, case_name, owner=OWNER):
+    """A contract whose only mocked RPC reply is `case_name`'s reply.
+
+    One contract per case, because mock_web's first registration wins; sharing one URL
+    across cases makes every caller see the same evidence. Constructed after import on
+    purpose so every test registers exactly the mock evidence it means to test.
     """
-    for case_name in ("real_exploit", "benign", "nonexistent", "injected"):
-        direct_vm.mock_web(RPC_URL, {"method": "POST", "status": 200,
-                                     "body": jsonrpc_body(case_name)})
-    for pattern, response in _llm_mocks():
+    import re as _re
+    url = f"{RPC_URL}?case={case_name}"
+    direct_vm.mock_web(_re.escape(url), {"method": "POST",
+                                         "status": 200,
+                                         "body": jsonrpc_body(case_name)})
+    for pattern, response in _llm_for():
         direct_vm.mock_llm(pattern, response)
-
-    contract = direct_deploy(CONTRACT, owner=OWNER,
+    contract = direct_deploy(CONTRACT, owner=owner,
                              evidence_url_template="",
                              evidence_mode="jsonrpc",
-                             evidence_rpc_url=RPC_URL,
+                             evidence_rpc_url=url,
                              sdk_version=SDK_VERSION)
     direct_vm.sender = OWNER
     return contract
+
+
+@pytest.fixture
+def halt(direct_vm, direct_deploy):
+    """The real-exploit case-bound contract (the only case these suites adjudicate)."""
+    return bind_case(direct_vm, direct_deploy, "real_exploit")
 
 
 def advance_time(vm, iso: str) -> None:

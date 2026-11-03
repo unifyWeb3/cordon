@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from conftest import (CONTRACT, OWNER, RPC_URL, SDK_VERSION, SUBMITTER,  # noqa: F401
-                      TARGET, advance_time, jsonrpc_body, halt, submit)
+                      TARGET, advance_time, jsonrpc_body, halt, submit, bind_case)
 from fixtures import FIXTURES, TARGET as FIXTURE_TARGET
 
 OTHER_POOL = "0x" + "99" * 20
@@ -18,7 +18,10 @@ OTHER_POOL = "0x" + "99" * 20
 
 def digest_module():
 	import sys
-	return sys.modules["_contract_emergency_halt"]
+	try:
+		return sys.modules["_contract_emergency_halt"]
+	except KeyError as exc:  # pragma: no cover
+		raise RuntimeError("contract module was not loaded; deploy it first") from exc
 
 
 # ---------------------------------------------------------------- record shape
@@ -55,7 +58,8 @@ def test_verdict_bundle_round_trips(halt, direct_vm):
 	assert b["evidence"]["value_band"] == "LARGE"
 
 
-def test_verdict_bundle_for_a_non_freezing_case_is_zero_armed(halt, direct_vm):
+def test_verdict_bundle_for_a_non_freezing_case_is_zero_armed(direct_vm, direct_deploy):
+	halt = bind_case(direct_vm, direct_deploy, "benign")
 	submit(halt, direct_vm, "benign")
 	b = halt.verdict_bundle("benign")
 	assert b["freeze_armed"] is False
@@ -123,24 +127,32 @@ def test_digest_mode_confirmation_is_refused_at_the_record_layer(direct_vm, dire
 	assert int(stats["freezes"]) == 0
 
 
-def test_digest_mode_refusal_is_proven_by_the_positive_control(direct_vm, direct_deploy):
-	"""The refusal cannot pass for the wrong reason: the jsonrpc path arms, digest doesn't."""
+def test_digest_mode_refusal_cannot_arm_even_if_the_model_would_confirm(
+	direct_vm, direct_deploy
+):
+	"""Digest side of the control: the model confirms, the contract refuses to arm."""
 	digest_side = _digest_contract(direct_vm, direct_deploy)
 	_submit_digest(digest_side, "digest-side", target=TARGET)
-	from conftest import submit as submit_ps
+	p = digest_side.get_evidence("digest-side")
+	assert p.verdict == "INSUFFICIENT_EVIDENCE"
+	assert p.target_binding == "refused:digest_mode"
+	assert p.frozen is False
 
-	rpc_side = direct_deploy(CONTRACT, owner=OWNER, evidence_url_template="",
-	                         evidence_mode="jsonrpc", evidence_rpc_url=RPC_URL, sdk_version=SDK_VERSION)
-	direct_vm.sender = SUBMITTER
+
+def test_jsonrpc_side_of_the_control_confirms_and_arms(direct_vm, direct_deploy):
+	"""The positive control: the same fixture through the chain-enforced path arms."""
+	from conftest import bind_case
+
+	rpc_side = bind_case(direct_vm, direct_deploy, "real_exploit")
 	rpc_side.submit_proof(json.dumps({
 		"case_id": "rpc-side",
 		"target": TARGET,
 		"tx_hash": "0x" + "ab" * 32,
 		"claim": "Attacker drained the pool with a repeated selector.",
 	}))
-	assert digest_side.get_evidence("digest-side").verdict == "INSUFFICIENT_EVIDENCE"
-	assert rpc_side.get_evidence("rpc-side").verdict == "CONFIRMED_EXPLOIT"
-	assert rpc_side.get_evidence("rpc-side").frozen is True
+	p = rpc_side.get_evidence("rpc-side")
+	assert p.verdict == "CONFIRMED_EXPLOIT"
+	assert p.frozen is True
 
 
 def test_caller_supplied_evidence_url_is_ignored_in_jsonrpc_mode(halt, direct_vm):
@@ -261,7 +273,8 @@ def test_bad_case_id_is_rejected(halt, direct_vm, bad, label):
 	assert "case_id" in str(exc.value), label
 
 
-def test_good_case_id_is_accepted(halt, direct_vm):
+def test_good_case_id_is_accepted(direct_vm, direct_deploy):
+	halt = bind_case(direct_vm, direct_deploy, "benign")
 	submit(halt, direct_vm, "benign", case_id="case-2026.11_03")
 	# If the submission raised, this line is never reached.
 	assert halt.get_verdict("case-2026.11_03") == "FALSE_REPORT"
@@ -278,7 +291,7 @@ def test_good_case_id_is_accepted(halt, direct_vm):
 def test_bad_target_is_rejected(halt, direct_vm, bad, label):
 	with pytest.raises(BaseException) as exc:
 		halt.submit_proof(json.dumps({
-			"case_id": "t-" + label,
+			"case_id": "validation-bad-target",
 			"target": bad,
 			"tx_hash": "0x" + "ab" * 32,
 			"claim": "drain",
@@ -286,7 +299,8 @@ def test_bad_target_is_rejected(halt, direct_vm, bad, label):
 	assert "target" in str(exc.value), label
 
 
-def test_good_target_is_accepted(halt, direct_vm):
+def test_good_target_is_accepted(direct_vm, direct_deploy):
+	halt = bind_case(direct_vm, direct_deploy, "benign")
 	submit(halt, direct_vm, "benign", case_id="good-target", target="0x" + "Aa" * 20)
 	# The checksummed target is accepted verbatim, and compared case-insensitively.
 	assert halt.get_evidence("good-target").target == "0x" + "Aa" * 20
@@ -302,7 +316,7 @@ def test_good_target_is_accepted(halt, direct_vm):
 def test_bad_tx_hash_is_rejected(halt, direct_vm, bad, label):
 	with pytest.raises(BaseException) as exc:
 		halt.submit_proof(json.dumps({
-			"case_id": "h-" + label,
+			"case_id": "validation-bad-hash",
 			"target": TARGET,
 			"tx_hash": bad,
 			"claim": "drain",
@@ -310,7 +324,8 @@ def test_bad_tx_hash_is_rejected(halt, direct_vm, bad, label):
 	assert "tx_hash" in str(exc.value), label
 
 
-def test_empty_claim_is_rejected_with_a_positive_control(halt, direct_vm):
+def test_empty_claim_is_rejected_with_a_positive_control(direct_vm, direct_deploy):
+	halt = bind_case(direct_vm, direct_deploy, "benign")
 	with pytest.raises(BaseException) as exc:
 		halt.submit_proof(json.dumps({
 			"case_id": "empty-claim",
@@ -323,7 +338,8 @@ def test_empty_claim_is_rejected_with_a_positive_control(halt, direct_vm):
 	submit(halt, direct_vm, "benign", case_id="empty-claim-control")
 
 
-def test_case_id_is_a_case_sensitive_key(halt, direct_vm):
+def test_case_id_is_a_case_sensitive_key(direct_vm, direct_deploy):
+	halt = bind_case(direct_vm, direct_deploy, "benign")
 	submit(halt, direct_vm, "benign", case_id="dup-case")
 	submit(halt, direct_vm, "benign", case_id="DUP-CASE")
 	assert halt.get_verdict("dup-case") == "FALSE_REPORT"
@@ -333,8 +349,8 @@ def test_case_id_is_a_case_sensitive_key(halt, direct_vm):
 # ---------------------------------------------------------------- digest stability across casing
 
 
-def test_digest_signature_is_stable_under_hex_casing():
-	mod = digest_module()
+def test_digest_signature_is_stable_under_hex_casing(contract_module):
+	mod = contract_module
 	receipt_a = {"status": "0x1", "logs": [{"topics": ["0xABCDEF" + "00" * 25]},
 	                                        {"topics": ["0xABCDEF" + "00" * 25]}]}
 	receipt_b = {"status": "0X1", "logs": [{"topics": ["0xabcdef" + "00" * 25]},
@@ -346,13 +362,12 @@ def test_digest_signature_is_stable_under_hex_casing():
 	assert mod.digest_signature(a) == mod.digest_signature(b)
 
 
-def test_digest_covers_casing_normalized_inputs():
-	mod = digest_module()
-	digest = mod.derive_digest_from_rpc(
+def test_digest_covers_casing_normalized_inputs(contract_module):
+	digest = contract_module.derive_digest_from_rpc(
 		{"status": "0x1", "logs": [{"topics": ["0xABCDEF" + "00" * 25]}]},
-		{"value": "0x1", "input": "0xAB", "to": TARGET},
+		{"value": "0x1", "input": "0x23B872DD0000000000000000", "to": TARGET},
 	)
-	assert digest["input_selector"] == "0xab"
+	assert digest["input_selector"] == "0x23b872dd"
 	assert digest["selectors"][0] == digest["selectors"][0].lower()
 
 

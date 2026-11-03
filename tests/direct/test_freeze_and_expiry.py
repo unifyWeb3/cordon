@@ -6,7 +6,7 @@ tests are what make that claim checkable rather than asserted.
 
 import pytest
 
-from conftest import OWNER, SUBMITTER, advance_time, submit  # noqa: F401
+from conftest import OWNER, SUBMITTER, advance_time, submit, bind_case
 
 
 # --------------------------------------------------------------------- record shape
@@ -22,13 +22,14 @@ def test_confirmed_exploit_arms_a_bounded_freeze(halt, direct_vm):
     assert int(halt.seconds_remaining("real_exploit")) > 0
 
 
-def test_false_report_freezes_nothing(halt, direct_vm):
-    submit(halt, direct_vm, "benign")
-    p = halt.get_evidence("benign")
+def test_false_report_freezes_nothing(direct_vm, direct_deploy):
+    benign = bind_case(direct_vm, direct_deploy, "benign")
+    submit(benign, direct_vm, "benign")
+    p = benign.get_evidence("benign")
     assert p.verdict == "FALSE_REPORT"
     assert p.frozen is False
     assert p.expires_at == ""
-    assert halt.is_frozen("benign") is False
+    assert benign.is_frozen("benign") is False
 
 
 def test_evidence_is_public_and_stable_field_only(halt, direct_vm):
@@ -43,13 +44,24 @@ def test_evidence_is_public_and_stable_field_only(halt, direct_vm):
     assert ev.signature and "value=LARGE" in ev.signature
 
 
-def test_stats_and_listing(halt, direct_vm):
-    submit(halt, direct_vm, "real_exploit")
-    submit(halt, direct_vm, "benign")
-    stats = halt.stats()
-    assert stats["submits"] == 2
+def test_stats_and_listing_exploit(direct_vm, direct_deploy):
+    # Each case is bound to its own contract (mock_web's first registration wins), so the
+    # record-scope assertions run one deployment per test.
+    exploit_arm = bind_case(direct_vm, direct_deploy, "real_exploit")
+    submit(exploit_arm, direct_vm, "real_exploit")
+    stats = exploit_arm.stats()
+    assert stats["submits"] == 1
     assert stats["freezes"] == 1
-    assert list(halt.list_cases()) == ["real_exploit", "benign"]
+    assert list(exploit_arm.list_cases()) == ["real_exploit"]
+
+
+def test_stats_and_listing_benign(direct_vm, direct_deploy):
+    benign_arm = bind_case(direct_vm, direct_deploy, "benign")
+    submit(benign_arm, direct_vm, "benign")
+    stats = benign_arm.stats()
+    assert stats["submits"] == 1
+    assert stats["freezes"] == 0
+    assert list(benign_arm.list_cases()) == ["benign"]
 
 
 # --------------------------------------------------------------------- auto-expiry

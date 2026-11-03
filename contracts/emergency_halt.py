@@ -839,7 +839,10 @@ class EmergencyHalt(gl.Contract):
 			to_addr = ""
 			if isinstance(digest, dict):
 				to_addr = str(digest.get("tx_to", "") or "").strip().lower()
-			if to_addr and to_addr != target_local:
+			tx_found = bool(digest.get("tx_found", False)) if isinstance(digest, dict) else False
+			# An empty destination never proves anything about the claimed target. It cannot
+			# have called the pool, so the verdict is decided here and the model is never asked.
+			if (tx_found and not to_addr) or (to_addr and to_addr != target_local):
 				return {
 					"verdict": INSUFFICIENT_EVIDENCE,
 					"rationale": BINDING_RATIONALE,
@@ -932,30 +935,29 @@ class EmergencyHalt(gl.Contract):
 		fetched_to = str(digest.get("tx_to", "") or "").strip().lower()
 		tx_found = bool(digest.get("tx_found", False))
 
-		# A verdict that came off an unverifiable digest cannot arm anything.
+		# The label is a property of the evidence, not of who complained; a fixed set of
+		# obligations is checked before the verdict is allowed to arm anything.
 		if not digest or not isinstance(digest, dict) or "schema" not in digest:
-			verdict = INSUFFICIENT_EVIDENCE
 			binding = BINDING_EVIDENCE
-		# A transaction that did not touch the claimed target is not evidence about it.
-		elif fetched_to and fetched_to != target_norm:
-			binding = BINDING_MISMATCH
-			if verdict == CONFIRMED_EXPLOIT:
-				verdict = INSUFFICIENT_EVIDENCE
-		# In digest mode the submitter supplies `to` and every other evidence field. A
-		# verdict from that path is never good enough to arm a freeze, whoever confirmed it.
-		elif self.evidence_mode != "jsonrpc":
-			binding = BINDING_DIGEST_MODE
-			if verdict == CONFIRMED_EXPLOIT:
-				verdict = INSUFFICIENT_EVIDENCE
-		# One live adjudicated freeze per target in this contract. A second arm for the same
-		# target waits for the first to expire or to be reaped; it never extends it.
-		elif verdict == CONFIRMED_EXPLOIT and self._active_case_for(target_norm):
-			verdict = INSUFFICIENT_EVIDENCE
-			binding = BINDING_FREEZE_ACTIVE
 		elif not tx_found:
 			binding = BINDING_UNVERIFIED
+		elif not fetched_to or fetched_to != target_norm:
+			binding = BINDING_MISMATCH
+		elif self.evidence_mode != "jsonrpc":
+			binding = BINDING_DIGEST_MODE
+		elif verdict == CONFIRMED_EXPLOIT and self._active_case_for(target_norm):
+			binding = BINDING_FREEZE_ACTIVE
 		else:
 			binding = BINDING_BOUND
+
+		# Any refusal downgrades a confirming verdict. Nothing else changes it.
+		if verdict == CONFIRMED_EXPLOIT and binding in (
+			BINDING_EVIDENCE,
+			BINDING_MISMATCH,
+			BINDING_DIGEST_MODE,
+			BINDING_FREEZE_ACTIVE,
+		):
+			verdict = INSUFFICIENT_EVIDENCE
 
 		if verdict == INSUFFICIENT_EVIDENCE:
 			# Only override the prose when a contract gate refused. When the model itself
