@@ -21,22 +21,31 @@ Updated 2026-10-02. Repo: `/home/unify/mys` (git initialised during this build, 
 
 ## Deployed
 
-`0x95be4d883F89F28CF9cE986e1B400c8CB0808201` — Studionet (chain 61999).
+`0x339a30C94d98f739092B8bD73958F2B07fA44A4D` — Studionet (chain 61999), deployed 2026-11-30 with
+the missing-transaction invariant (deploy tx
+`0xf3528f4d26b478c7cc1af9e03a0a7f5ad34bf65c0e9645195d65a5a242124171`).
+
+Previous: `0x95be4d883F89F28CF9cE986e1B400c8CB0808201` — Studionet, deployed 2026-10-20. Still live
+and still holds the project's one confirmed case (`staged-exploit-vulnpool`).
+
 Not studio-dev: contract execution is broken there (see below).
 
 ## Verification status
 
 | Check | Command | Result |
 |---|---|---|
-| Hermetic suite | `.venv/bin/python -m pytest tests/direct/ -q` | **38 passed** in 81.88s |
-| Contract lint + SDK validation | `.venv/bin/genvm-lint check contracts/emergency_halt.py` | **passed** (11 methods) |
+| Hermetic suite | `.venv/bin/python -m pytest tests/direct/ -q` | **265 passed** in 119.32s (2026-11-30) |
+| Contract lint + SDK validation | `.venv/bin/genvm-lint check contracts/emergency_halt.py` | **passed** (12 methods) |
 | Frontend types | `web/node_modules/.bin/tsc --noEmit` | **clean** |
 | Frontend rendered | operator loaded the running app, 2026-10-03 | **confirmed** |
 | Production deploy | cordon-oxunify.vercel.app, readyState=READY | **confirmed** |
-| Production read | /case/live-drain-run2 200 + live verdict | **confirmed** |
+| Production read | `/case/live-missing-tx-fix-final` 200 + live verdict `INSUFFICIENT_EVIDENCE`, `frozen=false` | **confirmed** 2026-11-30 |
 | Demo video | 41.2s, 1600x900, 1101 frames | **rendered + spot-checked** |
-| Frontend build | `web/node_modules/.bin/next build` | **EXIT=0**, 4/4 pages static |
-| Live consensus | `deploy/submit_proof.py` | 6 live runs, all MAJORITY_AGREE. **One equivocated**: `live-drain`'s tx re-run rotated 4x and landed `INSUFFICIENT_EVIDENCE` vs `FALSE_REPORT` first time, on a byte-identical digest. R2 reproduces on borderline evidence. |
+| Frontend build | `web/node_modules/.bin/next build` | **EXIT=0** |
+| Live consensus | `deploy/submit_proof.py` | MAJORITY_AGREE. 2026-11-30: missing-tx case → `INSUFFICIENT_EVIDENCE`, `frozen=false`; negative control → `FALSE_REPORT`. The October staged receipt now returns `INSUFFICIENT_EVIDENCE` — Studionet's adjudicator changed (LLM-router policy). |
+
+`npm run lint` fails on every commit, before and after the 2026-11-30 change: the repo has no
+ESLint config, so the script exits 1 with "Could not find a configuration file". Pre-existing.
 
 Suite runtime is ~82s rather than ~25s because an unrelated Rust build on the shared host is
 loading the CPU. Test count and behaviour are unchanged.
@@ -46,7 +55,7 @@ loading the CPU. Test count and behaviour are unchanged.
 | venv | Contents | Purpose |
 |---|---|---|
 | `.venv` | `genlayer-test==0.28.0` (pins `genlayer-py==0.9.0`), `genvm-linter==0.10.0` | tests |
-| `.venv-deploy` | `genlayer-py==0.18.0` | deploy / submit |
+| `.venv-deploy` | `genlayer-py==0.19.2` | deploy / submit |
 
 `genlayer-test` hard-pins `genlayer-py==0.9.0`, so the test env cannot be upgraded without
 breaking the pinned harness.

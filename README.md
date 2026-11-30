@@ -108,11 +108,14 @@ times inside one transaction.
 
 Deployed and verified against Studionet (chain 61999) and Base Sepolia (84532):
 
-**Contract:** `0x95be4d883F89F28CF9cE986e1B400c8CB0808201` (Studionet; source-proven identical to
-`main` on 2026-10-20) · **non-vulnerable pool:** `0xe9797e7102d5B2b35C0DeE0C12257542ddD1359E`
-(Base Sepolia) · **intentionally vulnerable demo pool:** `0x4d7b0793476Ce614539feC663fccD4ab6f1eFaed`
-(Base Sepolia). All runtimes are verified against a fresh compile outside their immutables.
-`cd web && node scripts/verify-live.mjs` prints expected vs actual, exit 0 on pass.
+**Contract (current):** `0x339a30C94d98f739092B8bD73958F2B07fA44A4D` (Studionet; deployed
+2026-11-30, source sha256 `90133351487150313da21ef3f751c369030a63faa604583f8cf28e4e1be312fa`,
+byte-identical to `gen_getContractCode`) · **previous (v1):**
+`0x95be4d883F89F28CF9cE986e1B400c8CB0808201` · **non-vulnerable pool:**
+`0xe9797e7102d5B2b35C0DeE0C12257542ddD1359E` (Base Sepolia) · **intentionally vulnerable demo pool:**
+`0x4d7b0793476Ce614539feC663fccD4ab6f1eFaed` (Base Sepolia). All runtimes are verified against a
+fresh compile outside their immutables. `cd web && node scripts/verify-live.mjs` prints expected
+vs actual, exit 0 on pass.
 
 The vulnerable pool is a **deliberately buggy testnet contract** (`VulnerableDemoPool.sol`, header
 says so). It exists for one purpose: to make a real zero-credit drain possible in a single direct
@@ -140,6 +143,33 @@ there:
 | `live-missing` | a hash not on chain | `INSUFFICIENT_EVIDENCE` | `found=False status=NOT_FOUND` | nothing frozen |
 | `live-real-tx` | a real Base Sepolia tx, with a *false* exploit claim | `FALSE_REPORT` | `found=True status=0x1 value=ZERO logs=FEW rep=` | nothing frozen |
 | `live-drain` | a real tx with 14 repeated Transfer events, claimed as a drain | `FALSE_REPORT` | `found=True value=ZERO logs=MANY rep=0xddf252ad…` | nothing frozen |
+
+### The current deployment (2026-11-30): missing-transaction evidence can never confirm
+
+`0x339a30C9…4A4D` carries one change over the 2026-10-20 contract, and it is an invariant rather
+than a feature: **evidence whose `tx_found` is false can never hold a confirming verdict and can
+never arm a freeze.** It is enforced at four layers — when the model's verdict is applied, when
+the record is written, when the record is re-read, and whenever freeze eligibility is checked — so
+a retained or malformed `CONFIRMED_EXPLOIT` on missing evidence is downgraded rather than trusted.
+The off-chain relay and attester refuse the same record independently.
+
+| Case | Input | Verdict | Evidence | Result |
+|---|---|---|---|---|
+| `live-missing-tx-fix-final` | a transaction hash that does not exist on Base Sepolia, with a claim that it drained the pool | `INSUFFICIENT_EVIDENCE` | `found=False` | `frozen=false`; rationale is contract-authored: *"the fetched transaction was not found; refusing to confirm or arm"* |
+| `control-deposit-not-an-exploit-final` | a real deposit transaction, with a *false* exploit claim | `FALSE_REPORT` | `found=True` | nothing frozen — the negative control that shows the model was live and discriminating, so the refusal above came from the contract and not from a silent model |
+
+Live transaction for the missing-transaction case: GenLayer tx
+`0x6b7a81ab809af49562fbe69a6a284a91bec2e3be50bc44ae7143576cad37331f`.
+
+**The confirmed case is on the previous deployment.** The one live `CONFIRMED_EXPLOIT` in this
+project's record (`staged-exploit-vulnpool`) lives on `0x95be4d88…8201`, the 2026-10-20 contract.
+Studionet's adjudicator changed after that date — it is now an LLM-router policy rather than the
+model that confirmed the receipt — and five attempts against the same receipt on the current
+deployment all returned `INSUFFICIENT_EVIDENCE`, including the exact claim that confirmed on
+2026-10-20. The current model asks for recipients, amounts and credits that the digest
+structurally does not carry. That is a live-model limitation, not a contract defect, and it was not
+worked around by manufacturing a new confirmed case. Full transcript:
+[`docs/live-run-2026-11-30-missing-tx-invariant.md`](docs/live-run-2026-11-30-missing-tx-invariant.md).
 
 Observed lifecycle, as distinct states:
 
@@ -207,7 +237,7 @@ deploy/freeze_watcher.py         verifies and relays a signed freeze (holds no a
 demo-target/src/HaltablePool.sol the EVM target: attestation-only pause, self-lifting expiry
 demo-target/src/VulnerableDemoPool.sol intentionally vulnerable testnet twin: same freeze, one real bug
 docs/integration.md              how another protocol plugs this in
-tests/direct/                    hermetic suite: 215 tests, no network
+tests/direct/                    hermetic suite: 265 tests, no network
 web/                             Next.js 15 frontend (landing narrative + console)
 web/src/lib/content.ts           every user-visible string and number, no JSX literals
 web/src/lib/sample-run.json      a real recorded adjudication, timings included
@@ -236,7 +266,7 @@ while the deploy scripts want a current SDK — see `deploy/README.md`.
 
 ## Tests
 
-`uv run pytest tests/direct/ -v` → **215 passed**. ~85s on an idle machine; budget a few
+`uv run pytest tests/direct/ -v` → **265 passed**. ~120s on an idle machine; budget a few
 minutes if something else is loading the box. The test count is the stable number, not the
 wall clock.
 
@@ -376,7 +406,7 @@ Full evidence: `state/reviews/2026-10-02-build-review/R1-EMIT-RESULTS.md`.
 
 ### So the last hop is off-chain, and here is the honest cost
 
-The verdict, rationale, evidence, bounded window and self-lifting expiry are all verified — 215
+The verdict, rationale, evidence, bounded window and self-lifting expiry are all verified — 265
 hermetic tests plus live consensus runs. **Delivery of the freeze to an EVM contract is not**,
 and since 2026-10-17 the contract no longer attempts it: the `emit` calls were **removed** rather
 than left in place, so nothing in the contract can report a delivery that did not happen.

@@ -12,17 +12,20 @@
 		},
 		{
 			"version": 2,
-			"address": "",
+			"address": "0x339a30C94d98f739092B8bD73958F2B07fA44A4D",
 			"chain_id": 61999,
 			"chain": "studionet",
 			"status": "live",
 			"tag": "milestone-1",
-			"notes": "Verified-adjudication build. Source = HEAD at the milestone-1 merge; source sha256 recorded in docs/MILESTONE-1.md."
+			"notes": "Verified-adjudication build with the missing-transaction invariant: evidence with tx_found false can never retain a confirming verdict or arm a freeze. Deploy tx 0xf3528f4d26b478c7cc1af9e03a0a7f5ad34bf65c0e9645195d65a5a242124171; source sha256 90133351487150313da21ef3f751c369030a63faa604583f8cf28e4e1be312fa (48,406 bytes), byte-identical to the code in the contract's live state."
 		}
 	],
 	"demo_targets": [
 		{ "label": "VulnerableDemoPool (intentionally vulnerable, our own)", "address": "0x4d7b0793476Ce614539feC663fccD4ab6f1eFaed", "chain_id": 84532 },
 		{ "label": "HaltablePool (the non-vulnerable demo target)", "address": "0xe9797e7102d5B2b35C0DeE0C12257542ddD1359E", "chain_id": 84532 },
 		{ "label": "HaltablePool, unrecoverable attester (history only)", "address": "0x9e6c83C8ea2b6d15aBe38105484FDCD6BA91300e", "chain_id": 84532 }
+	],
+	"deployers": [
+		{ "label": "Owner of the v2 contract (fresh throwaway GenLayer key, 2026-11-30)", "address": "0xe8Cf601BB80c59da105e434Fab5dE10B001cC2e5", "chain_id": 61999 }
 	]
 }

@@ -36,6 +36,8 @@ submitter supplies the transaction's `to` along with every other digest field, s
 binding is NOT chain-enforced and an attestation would assert "this transaction touched this
 pool" on the submitter's word alone. `jsonrpc` mode reads `to` from the chain inside the
 nondeterministic block. This program therefore refuses to sign a digest-mode record at all.
+It also refuses a record whose evidence says the transaction was not found: a missing
+transaction cannot support a freeze, even if the record retained a confirming verdict.
 
 Usage
 -----
@@ -178,6 +180,11 @@ def refusal_reason(
     evidence = record.get("evidence") or {}
     if not isinstance(evidence, dict):
         return "record has no evidence object"
+    if evidence.get("tx_found") is not True:
+        return (
+            "evidence says the fetched transaction was not found (tx_found is not true); "
+            "a missing transaction cannot be confirmed or attested"
+        )
     tx_to = str(evidence.get("tx_to") or "")
     if not tx_to:
         return "evidence records no transaction destination"

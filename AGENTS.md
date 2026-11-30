@@ -10,17 +10,38 @@ think to look.
 
 | What | Value |
 |---|---|
-| Contract | `0x95be4d883F89F28CF9cE986e1B400c8CB0808201` on Studionet, chain 61999 |
-| Contract explorer | `https://explorer-studio.genlayer.com/address/0x95be4d88…201` |
+| Contract (current) | `0x339a30C94d98f739092B8bD73958F2B07fA44A4D` on Studionet, chain 61999 — v2 + the missing-transaction invariant, deployed 2026-11-30 |
+| Deploy tx (current) | `0xf3528f4d26b478c7cc1af9e03a0a7f5ad34bf65c0e9645195d65a5a242124171` |
+| Source sha256 (current) | `90133351487150313da21ef3f751c369030a63faa604583f8cf28e4e1be312fa` (48,406 bytes), byte-identical to `gen_getContractCode` |
+| Contract (previous, v1) | `0x95be4d883F89F28CF9cE986e1B400c8CB0808201` on Studionet, chain 61999 — still holds the one confirmed case |
+| Contract explorer | `https://explorer-studio.genlayer.com/address/0x339a30C9…4A4D` |
 | Target protocol | `0xe9797e7102d5B2b35C0DeE0C12257542ddD1359E` on Base Sepolia (deployed 2026-10-20, attester key held) |
-| Staged exploit target | `0x4d7b0793476Ce614539feC663fccD4ab6f1eFaed` on Base Sepolia — `VulnerableDemoPool`, **intentionally vulnerable**, frozen live 2026-10-20 |
+| Staged exploit target | `0x4d7b0793476Ce614539feC663fccD4ab6f1eFaed` on Base Sepolia — `VulnerableDemoPool`, **intentionally vulnerable**, frozen live 2026-10-20 on the v1 contract |
 | App | `https://cordon-oxunify.vercel.app` |
-| Headline case | `/case/staged-exploit-vulnpool` → `CONFIRMED_EXPLOIT` (staged, our own vulnerable testnet pool) |
-| This run’s transcripts | `docs/live-run-2026-10-20.md` (the negative result on `HaltablePool`) and `docs/live-run-2026-10-20-confirmed.md` (the confirmed→freeze lifecycle on `VulnerableDemoPool`) |
+| Headline case (current deployment) | `/case/live-missing-tx-fix-final` → `INSUFFICIENT_EVIDENCE`, `frozen=false` — the missing-transaction invariant, proven live |
+| Headline case (v1, history) | `/case/staged-exploit-vulnpool` → `CONFIRMED_EXPLOIT` (staged, our own vulnerable testnet pool) |
+| This run’s transcripts | `docs/live-run-2026-11-30-missing-tx-invariant.md` (the current deployment), `docs/live-run-2026-10-20.md` (the negative result on `HaltablePool`), `docs/live-run-2026-10-20-confirmed.md` (the confirmed→freeze lifecycle on `VulnerableDemoPool`, v1) |
 
 The previous pool `0x9e6c83C8ea2b6d15aBe38105484FDCD6BA91300e` is still on chain but its owner key is
 dead and its attester is not one we hold, so **nothing we hold can freeze it**. Ignore it except as
 history.
+
+**The app tracks the current deployment.** `web/.env.local` sets `NEXT_PUBLIC_HALT_ADDRESS` to the
+v2 address above, so the app's default case is `live-missing-tx-fix-final`. The one confirmed case
+(`staged-exploit-vulnpool`) lives on the **v1** address and is therefore *not* readable from the
+current deployment — do not point the app back at v1 to make it show, and do not describe the v2
+deployment as holding a confirmed case.
+
+**The live adjudication model changed after 2026-10-20.** Studionet's adjudicator is now an
+LLM-router policy (`llm-router` / `policy:prd-gpt-6.1-sol`; gpt-6.1-sol, gemini-3.5-flash-lite,
+gpt-oss-120b), and it returns `INSUFFICIENT_EVIDENCE` for the October staged receipt — five
+attempts, including the exact claim that confirmed on 2026-10-20. The model wants recipients,
+amounts and credits that the digest structurally lacks. That is a live-model limitation, not a
+contract defect, and it is not a reason to manufacture a public-target confirmed case.
+
+**Base Sepolia's publicnode endpoint now prunes the October receipt**, which makes a known
+transaction look missing. Use `https://base-sepolia.gateway.tenderly.co` (archive) everywhere the
+contract reads evidence from.
 
 **`cordon.vercel.app` is a different project** ("Condor Gaming", another account). Vercel subdomains
 are globally unique. Do not share that URL.
@@ -79,7 +100,7 @@ Also standing:
 ## Checks
 
 ```bash
-# contract logic — hermetic, no network, 215 tests, ~85 s
+# contract logic — hermetic, no network, 265 tests, ~120 s
 .venv/bin/python -m pytest tests/direct -q
 
 # live deployment, prints expected vs actual, exit 0 on pass
@@ -93,7 +114,7 @@ python scripts/make_demo_video.py --check
 ```
 
 Two venvs on purpose: `.venv` (genlayer-test 0.28.0, pins genlayer-py 0.9.0) for tests,
-`.venv-deploy` (genlayer-py 0.18.0) for deployment. They are not interchangeable.
+`.venv-deploy` (genlayer-py 0.19.2) for deployment. They are not interchangeable.
 
 ## Pinned versions
 

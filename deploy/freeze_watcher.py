@@ -6,7 +6,8 @@ It holds no attester key. Everything it needs to authorise a freeze comes from b
 re-read from GenLayer storage and a signature it did not produce:
 
 1. read the record from GenLayer storage with NO account and NO key (`genlayer_read`)
-2. refuse anything unattestable -- digest mode, a non-confirmed verdict, a closed window
+2. refuse anything unattestable -- digest mode, a missing transaction, a non-confirmed
+   verdict, or a closed window
 3. recompute the EIP-712 digest from the freshly read record, using the record's own
    `expires_at` and the target chain's own id
 4. recover the signer from the supplied signature and require it to be an expected attester
@@ -268,6 +269,11 @@ def verify(
     evidence = record.get("evidence") or {}
     if not isinstance(evidence, dict):
         raise RefusedToBroadcast("record has no evidence object")
+    if evidence.get("tx_found") is not True:
+        raise RefusedToBroadcast(
+            "evidence says the fetched transaction was not found (tx_found is not true); "
+            "a missing transaction cannot authorise a freeze"
+        )
     tx_to = str(evidence.get("tx_to") or "")
     if not tx_to:
         raise RefusedToBroadcast("evidence records no transaction destination")

@@ -88,6 +88,7 @@ def make_record(
     expires_at: str | None = None,
     tx_to: str | None = None,
     target: str | None = None,
+    tx_found: bool = True,
 ) -> dict:
     """A GenLayer `Proof`, as `get_evidence` returns it.
 
@@ -108,7 +109,7 @@ def make_record(
         "rationale": "eight repeated transferFrom selectors at LARGE value",
         "evidence": {
             "source_url": "https://evidence.test/exploit",
-            "tx_found": True,
+            "tx_found": tx_found,
             "receipt_ok": True,
             "success": True,
             "receipt_status": "0x1",
@@ -249,6 +250,20 @@ def test_a_record_with_no_destination_is_refused(pool_address):
     assert refusal_reason(make_record(pool_address, DEFINED_LATER, tx_to=""), pool_address)
 
 
+def test_attester_refuses_a_missing_transaction_even_if_the_record_claims_confirmed(
+    pool_address,
+):
+    """A retained confirmation cannot authorise a freeze without a fetched transaction."""
+    record = make_record(pool_address, DEFINED_LATER, tx_found=False)
+    reason = refusal_reason(record, pool_address)
+    assert reason is not None
+    assert "transaction" in reason
+    assert "not found" in reason
+
+    with pytest.raises(RefusedToSign):
+        _document(pool_address, record, "0x" + "11" * 32)
+
+
 def test_a_closed_window_is_refused_only_when_the_clock_is_supplied(pool_address):
     """Offline the record is structurally fine; with target chain time it is not signable."""
     record = make_record(pool_address, LONG_AGO)
@@ -386,6 +401,21 @@ def test_verify_refuses_a_record_whose_transaction_went_elsewhere(pool_address):
         )
     assert other in str(exc.value)
     assert "not evidence about this pool" in str(exc.value)
+
+
+def test_verify_refuses_a_missing_transaction_even_if_an_attestation_exists(pool_address):
+    """The relay re-reads the record, so a retained confirmation is not enough."""
+    key = "0x" + "11" * 32
+    document = _document(pool_address, make_record(pool_address, DEFINED_LATER), key)
+    edited = make_record(pool_address, DEFINED_LATER, tx_found=False)
+
+    with pytest.raises(RefusedToBroadcast) as exc:
+        verify(
+            edited, document, claimed_target=pool_address, chain_id=1,
+            expected_attesters=[document["signer"]], now_epoch=LONG_AGO,
+        )
+    assert "transaction" in str(exc.value)
+    assert "not found" in str(exc.value)
 
 
 def test_the_attester_refuses_to_sign_a_record_about_another_pool(pool_address):

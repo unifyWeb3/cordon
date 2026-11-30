@@ -100,6 +100,7 @@ export const assurances = [
 export const whatsNew = [
 	"the stored evidence fingerprint is checked by consensus, not just written by the leader",
 	"a transaction that did not touch the named target is refused before the model is asked",
+	"evidence for a transaction that was not found can never be confirmed — not even if the model confirms it",
 	"verdicts from caller-supplied (digest) evidence can no longer arm a freeze",
 	"one live adjudicated freeze per target — a repeated submission can never double-arm",
 	"`verdict_bundle()` — one canonical read for protocols, relays and audit tools",

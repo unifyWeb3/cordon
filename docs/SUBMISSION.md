@@ -6,7 +6,7 @@ them.
 
 Repo: <https://github.com/unifyWeb3/cordon> (public)
 Live app: <https://cordon-oxunify.vercel.app>
-Headline case: <https://cordon-oxunify.vercel.app/case/live-drain-run2>
+Headline case: <https://cordon-oxunify.vercel.app/case/live-missing-tx-fix-final>
 Demo video: [`demo/cordon-demo.mp4`](demo/cordon-demo.mp4) — 41 s, silent
 
 Not `cordon.vercel.app` — that subdomain belongs to an unrelated project called *Condor Gaming*.
@@ -61,7 +61,7 @@ it is tier-2 judgement for ambiguous cases. Pair it with one.
 adjudication recorded against the deployed contract on GenLayer Studionet (chain 61999), and every
 case has a shareable link at `/case/<caseId>`.
 
-**Run the tests.** The contract is hermetic — 206 tests, no network:
+**Run the tests.** The contract is hermetic — 265 tests, no network:
 
 ```bash
 uv sync
@@ -71,6 +71,24 @@ uv run pytest tests/direct -q
 **Point it at your own protocol.** The integration path is documented in
 [`docs/integration.md`](docs/integration.md): submit a proof with a target address, a transaction
 hash, and a claim. The contract reads that transaction itself.
+
+## Latest fix (2026-11-30)
+
+The contract now enforces one invariant end to end: **evidence whose `tx_found` is false can never
+hold a confirming verdict and can never arm a freeze.** It is applied where the model's verdict
+enters the contract, where the record is written, where the record is re-read, and at every freeze
+eligibility check, so a retained or malformed `CONFIRMED_EXPLOIT` on missing evidence is downgraded
+instead of trusted. The off-chain attester and relay refuse the same record independently. A
+regression test drives the mocked model to *confirm* a missing-transaction case and asserts that
+the stored verdict is non-confirming, no freeze is armed, and a freeze attempt is rejected; the
+`tx_found == true` confirmation→freeze path is kept and tested.
+
+Live on Studionet at `0x339a30C94d98f739092B8bD73958F2B07fA44A4D` (deploy tx
+`0xf3528f4d26b478c7cc1af9e03a0a7f5ad34bf65c0e9645195d65a5a242124171`), case
+`live-missing-tx-fix-final`, GenLayer tx
+`0x6b7a81ab809af49562fbe69a6a284a91bec2e3be50bc44ae7143576cad37331f`: verdict
+`INSUFFICIENT_EVIDENCE`, `frozen=false`, rationale *"the fetched transaction was not found;
+refusing to confirm or arm"*.
 
 ## What I want feedback on
 
@@ -103,15 +121,23 @@ Stated plainly, because a demo that overclaims is worse than one that does not:
    signature; the trust property the project set out to remove is narrowed, not eliminated.
    Full write-up in the README under *Tested, and found broken*.
 
-2. **Every live case so far is `FALSE_REPORT` or `INSUFFICIENT_EVIDENCE`.** That is the correct
-   verdict for random public transactions, and the headline case is deliberately a drain-shaped
-   transaction the committee still declined to confirm. There is **no** live `CONFIRMED_EXPLOIT` in
-   the public record, so the freeze-arming path is covered by the hermetic suite and not by a live
-   run. Manufacturing a fake drain to produce one would have been dishonest.
+2. **There is exactly one live `CONFIRMED_EXPLOIT`, and it is a staged test, not a public drain.**
+   It is `staged-exploit-vulnpool`: a real zero-credit drain of our own **intentionally vulnerable**
+   testnet pool on Base Sepolia, confirmed and frozen live on 2026-10-20. It lives on the
+   2026-10-20 deployment (`0x95be4d88…8201`). Every case against a non-vulnerable pool or a random
+   public transaction is `FALSE_REPORT` or `INSUFFICIENT_EVIDENCE`, which is the correct verdict for
+   them. On the **current** deployment (`0x339a30C9…4A4D`) there is no confirmed case at all:
+   Studionet's adjudicator changed after 2026-10-20 (it is now an LLM-router policy rather than the
+   model that confirmed the receipt), and five attempts against that same receipt returned
+   `INSUFFICIENT_EVIDENCE`. The freeze-arming path is therefore covered by the hermetic suite and by
+   the 2026-10-20 live run, not by a fresh live run. Manufacturing a fake drain to produce one would
+   have been dishonest.
 
 3. **Not deployed to studio-dev**, the brief's stated target. It is fee-charging and no published
    Python SDK encodes its ABI; every deploy returned `FINISHED_WITH_ERROR` with `num_of_rounds=0`,
-   including a 20-line probe contract. The live deployment is on Studionet.
+   including a 20-line probe contract. The live deployment is on Studionet. (Studionet itself became
+   fee-charging after the first deployment; the deploy script now reads the network's fee config and
+   uses the fee-aware ABI when it is on.)
 
 4. **Consensus is not a deterministic tripwire.** Roughly a minute, and validator rotation can
    change the answer: one recorded tx was re-run four times and rotated between `FALSE_REPORT` and

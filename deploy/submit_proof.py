@@ -78,11 +78,18 @@ def main() -> int:
 	print(f"case_id         : {case_id}")
 	print(f"target chain tx : {args.tx}")
 
+	fees = client.estimate_transaction_fees({
+		"leaderTimeunitsAllocation": 100,
+		"validatorTimeunitsAllocation": 200,
+		"appealRounds": 0,
+		"rotations": [0],
+	})
 	tx_id = client.write_contract(
 		address=args.address,
 		function_name="submit_proof",
 		args=[payload],
 		kwargs={},
+		fees=fees,
 	)
 	print(f"GenLayer tx id  : {tx_id}")
 

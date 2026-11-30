@@ -42,13 +42,14 @@ from genlayer_py.consensus.abi import (  # noqa: E402
 from genlayer_py.types import (  # noqa: E402
     GenLayerChain,
     NativeCurrency,
-    TransactionStatus,
 )
 
 DEFAULT_CONTRACT = "contracts/emergency_halt.py"
 
-# Public Base Sepolia RPC. No API key, so the contract can reach it from any node.
-PUBLIC_RPC = "https://base-sepolia-rpc.publicnode.com"
+# Public Base Sepolia archive RPC. No API key, so the contract can reach it from any node.
+# The publicnode endpoint pruned the October staged-exploit receipt by November, which made
+# a known transaction look missing; Tenderly's public gateway still serves that receipt.
+PUBLIC_RPC = "https://base-sepolia.gateway.tenderly.co"
 
 
 def build_client(network: str):
@@ -172,8 +173,8 @@ def deploy_fee_aware(client, account, code: str, args, owner: str, salt_nonce: i
 	return tx_hash, address
 
 
-def deploy_standard(client, account, code: str, args, owner: str) -> tuple[str, str]:
-	"""Deploy via the SDK's own encoder. Used on Studionet, which is not fee-charging.
+def deploy_standard(client, account, code: str, args, owner: str, fees=None) -> tuple[str, str]:
+	"""Deploy via the SDK's own encoder.
 
 	Two things differ from the studio-dev path and both are easy to get wrong:
 
@@ -188,7 +189,7 @@ def deploy_standard(client, account, code: str, args, owner: str) -> tuple[str, 
 		args.evidence_mode,
 		args.rpc_url,
 	]
-	tx_id = client.deploy_contract(code, args=ctor_args)
+	tx_id = client.deploy_contract(code, args=ctor_args, fees=fees)
 	import time
 
 	for _ in range(90):
@@ -201,6 +202,19 @@ def deploy_standard(client, account, code: str, args, owner: str) -> tuple[str, 
 	print(f"  status          : {tx.get('status_name')}")
 	print(f"  consensus       : {tx.get('result_name')}")
 	return tx_id, address
+
+
+def network_fees_enabled(client) -> bool:
+	"""Whether this network currently requires the fee-aware transaction ABI.
+
+	The hosted Studio networks changed from fee-free to fee-charging after the earlier v1
+	deployment. Read the network's own configuration instead of assuming from its name.
+	"""
+	try:
+		config = client.provider.make_request("sim_getFeeConfig", []).get("result", {})
+	except Exception:  # noqa: BLE001 -- an endpoint without this RPC uses the legacy ABI
+		return False
+	return bool(config.get("enabled"))
 
 
 def wait_for_status(client, tx_hash: str, until: str, tries: int = 150) -> str:
@@ -312,8 +326,25 @@ def main() -> int:
 	if args.check:
 		return 0
 
-	if args.network == "studio-dev":
-		print("deploying (fee-aware, required by this network) ...")
+	fees = None
+	if network_fees_enabled(client):
+		fees = client.estimate_transaction_fees({
+			"leaderTimeunitsAllocation": 100,
+			"validatorTimeunitsAllocation": 200,
+			"appealRounds": 0,
+			"rotations": [0],
+		})
+		print("  fee charging     : True")
+		print(f"  feeValue (wei)   : {fees['feeValue']}")
+		print("  distribution     : from network fee policy")
+
+	if fees is not None:
+		print("deploying (current SDK path with network fees) ...")
+		tx_hash, address = deploy_standard(
+			client, account, code, args, owner, fees=fees
+		)
+	elif args.network == "studio-dev":
+		print("deploying (legacy fee-aware fallback) ...")
 		tx_hash, address = deploy_fee_aware(
 			client, account, code, args, owner, salt_nonce=args.salt_nonce
 		)

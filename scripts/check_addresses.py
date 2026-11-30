@@ -27,12 +27,17 @@ VERSIONS = ADDRESSES["versions"]
 LIVE = next((v for v in VERSIONS if v["status"] == "live"), None)
 BASELINE = next((v for v in VERSIONS if v["version"] == 1), None)
 DEMO = [t["address"] for t in ADDRESSES["demo_targets"]]
+DEPLOYERS = [d["address"] for d in ADDRESSES.get("deployers", [])]
 
 # Files allowed to mention the live address but not required to (transcripts, reviews, tags).
 TRANSCRIPT_GLOBS = ("docs/live-run-*.md",)
 REVIEW_DIR = ROOT / "state" / "reviews"
 
-HEX = re.compile(r"0x[0-9a-fA-F]{40}")
+# An address is exactly 40 hex characters and is not the prefix of a longer hex string. The
+# boundary matters: without it this regex matches the first 40 characters of a 64-character
+# transaction hash and then reports it as an unknown address, which is what it did until
+# 2026-11-30. A transaction hash is not an address.
+HEX = re.compile(r"0x[0-9a-fA-F]{40}(?![0-9a-fA-F])")
 
 failures: list[str] = []
 
@@ -40,7 +45,7 @@ failures: list[str] = []
 def known_addresses():
     return {v["address"].lower(): f"v{v['version']} ({v['status']})" for v in VERSIONS} | {
         a.lower(): "demo target" for a in DEMO
-    }
+    } | {a.lower(): "contract deployer / owner" for a in DEPLOYERS}
 
 
 def require_file_contains(path: Path, needles: list[str], why: str):

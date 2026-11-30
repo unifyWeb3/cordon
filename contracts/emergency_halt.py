@@ -37,6 +37,8 @@ What changed in v2 (the milestone delta over v1):
   6. At most one live adjudicated freeze per target in this contract (`active_freeze_by_target`).
   7. `verdict_bundle()`: one canonical read-only object for a third-party protocol or attester.
   8. `stats().version` reports which contract this is.
+  9. Missing-transaction evidence is INSUFFICIENT_EVIDENCE at model application, storage,
+     re-read and freeze eligibility; a retained confirmation can never arm a freeze.
 
 Boundaries unchanged on purpose: MAX_FREEZE_SECONDS, the enum, the anti-equivocation field
 set, the off-chain delivery design, and the absence of a freeze path inside this contract.
@@ -94,11 +96,12 @@ BINDING_RATIONALE = (
 	"contract-target-binding: the fetched transaction did not touch the claimed target"
 )
 
-# Same reason, for the three post-consensus refusals.
+# Same reason, for the post-consensus refusals.
 REFUSAL_RATIONALE = {
 	BINDING_DIGEST_MODE: "contract-config: verdict came from submitter-supplied evidence (digest mode); refusing to arm",
 	BINDING_FREEZE_ACTIVE: "contract-policy: a live adjudicated freeze for this target already holds; refusing to arm a second one",
 	BINDING_EVIDENCE: "contract-verify: the stored evidence digest could not be verified; refusing to arm",
+	BINDING_UNVERIFIED: "contract-verify: the fetched transaction was not found; refusing to confirm or arm",
 }
 
 
@@ -666,6 +669,29 @@ def _extract_rationale(result: object) -> str:
 	return ""
 
 
+def _evidence_tx_found(evidence: object) -> bool:
+	"""True only when the evidence contains a transaction that was actually fetched."""
+	return bool(getattr(evidence, "tx_found", False))
+
+
+def _freeze_eligible(proof: object) -> bool:
+	"""True only when every deterministic rule permits this record to arm a freeze.
+
+	The verdict is necessary but not sufficient. Missing-transaction evidence is rejected even
+	if a retained record says CONFIRMED_EXPLOIT, and a freeze is eligible only when the record
+	also says the evidence was verified and the target binding was `bound`.
+	"""
+	evidence = getattr(proof, "evidence", None)
+	return bool(
+		getattr(proof, "finalized", False)
+		and getattr(proof, "verdict", None) == CONFIRMED_EXPLOIT
+		and _evidence_tx_found(evidence)
+		and getattr(proof, "evidence_verified", False)
+		and getattr(proof, "target_binding", "") == BINDING_BOUND
+		and getattr(proof, "frozen", False)
+	)
+
+
 # --------------------------------------------------------------------------------------
 # The contract
 # --------------------------------------------------------------------------------------
@@ -860,13 +886,25 @@ class EmergencyHalt(gl.Contract):
 			verdict = _extract_verdict(raw)
 			if verdict is None:
 				verdict = INSUFFICIENT_EVIDENCE
+			rationale = _extract_rationale(raw)
+			binding_refused = ""
+
+			# The model's verdict is an input, never the final authority on whether a
+			# transaction exists. Missing evidence can never be confirmed, even if the
+			# model says so. This is enforced again at the record and read layers so a
+			# retained or malformed confirmation cannot arm a freeze.
+			if not tx_found:
+				verdict = INSUFFICIENT_EVIDENCE
+				rationale = REFUSAL_RATIONALE[BINDING_UNVERIFIED]
+				binding_refused = BINDING_UNVERIFIED
+
 			# `digest` rides along for the record and is verified by the validator.
 			# Rationale is stored and never compared, so it cannot stall consensus.
 			return {
 				"verdict": verdict,
-				"rationale": _extract_rationale(raw),
+				"rationale": rationale,
 				"digest": digest,
-				"binding_refused": "",
+				"binding_refused": binding_refused,
 			}
 
 		def validator_fn(leader_result: object) -> bool:
@@ -950,13 +988,18 @@ class EmergencyHalt(gl.Contract):
 		else:
 			binding = BINDING_BOUND
 
-		# Any refusal downgrades a confirming verdict. Nothing else changes it.
-		if verdict == CONFIRMED_EXPLOIT and binding in (
+		# Missing evidence is always insufficient, whatever the model returned. This is
+		# deliberately independent of the model-verdict application above: a retained
+		# CONFIRMED_EXPLOIT cannot survive the record layer when `tx_found` is false.
+		if binding == BINDING_UNVERIFIED:
+			verdict = INSUFFICIENT_EVIDENCE
+		elif verdict == CONFIRMED_EXPLOIT and binding in (
 			BINDING_EVIDENCE,
 			BINDING_MISMATCH,
 			BINDING_DIGEST_MODE,
 			BINDING_FREEZE_ACTIVE,
 		):
+			# Any other refusal downgrades a confirming verdict. Nothing else changes it.
 			verdict = INSUFFICIENT_EVIDENCE
 
 		if verdict == INSUFFICIENT_EVIDENCE:
@@ -968,7 +1011,13 @@ class EmergencyHalt(gl.Contract):
 			elif binding in REFUSAL_RATIONALE:
 				rationale = REFUSAL_RATIONALE[binding]
 
-		frozen = verdict == CONFIRMED_EXPLOIT
+		# A confirming verdict alone is not authority to arm. The same deterministic
+		# conditions are required here and at every later eligibility check.
+		frozen = (
+			verdict == CONFIRMED_EXPLOIT
+			and binding == BINDING_BOUND
+			and evidence.tx_found
+		)
 		expires_at = _iso_shift(now, int(self.default_freeze_seconds)) if frozen else ""
 		if frozen:
 			self.freeze_count = u256(int(self.freeze_count) + 1)
@@ -1000,6 +1049,40 @@ class EmergencyHalt(gl.Contract):
 		self.case_ids.append(case_id)
 		self.submit_count = u256(int(self.submit_count) + 1)
 
+	def _proof_for_read(self, proof: Proof) -> Proof:
+		"""The public shape of a proof, with missing evidence overridden.
+
+		Storage should never contain a confirming missing-transaction record because
+		`_record` refuses it. This second guard makes the invariant hold on re-read too:
+		if an older, malformed or otherwise retained record says CONFIRMED_EXPLOIT while
+		its evidence says the transaction was not found, callers receive the safe,
+		non-confirming shape rather than the retained verdict.
+		"""
+		if _evidence_tx_found(proof.evidence):
+			return proof
+		return Proof(
+			case_id=proof.case_id,
+			submitter=proof.submitter,
+			target=proof.target,
+			tx_hash=proof.tx_hash,
+			claim=proof.claim,
+			evidence_url=proof.evidence_url,
+			evidence_mode=proof.evidence_mode,
+			submitted_at=proof.submitted_at,
+			finalized=proof.finalized,
+			verdict=INSUFFICIENT_EVIDENCE,
+			rationale=REFUSAL_RATIONALE[BINDING_UNVERIFIED],
+			evidence=proof.evidence,
+			evidence_signature=proof.evidence_signature,
+			leader_verdict=INSUFFICIENT_EVIDENCE,
+			validator_agreed=proof.validator_agreed,
+			frozen=False,
+			expires_at="",
+			unfrozen_at=proof.unfrozen_at,
+			target_binding=BINDING_UNVERIFIED,
+			evidence_verified=False,
+		)
+
 	# ---------------------------------------------------------------- delivery (off-chain)
 
 	# There is deliberately NO `_emit_freeze` here.
@@ -1023,14 +1106,14 @@ class EmergencyHalt(gl.Contract):
 	def _active_case_for(self, target_norm: str) -> str:
 		"""The case currently holding a live adjudicated freeze for `target`, or "".
 
-		A stored entry whose case is unarmed, gone, or past its window counts as free. Never
-		trusts the entry itself, only the proof it names.
+		A stored entry whose case is unarmed, ineligible, gone, or past its window counts as
+		free. Never trusts the entry itself, only the proof it names.
 		"""
 		held = self.active_freeze_by_target.get(target_norm)
 		if not held:
 			return ""
 		proof = self.proofs.get(held)
-		if proof is None or not proof.frozen:
+		if proof is None or not _freeze_eligible(proof):
 			return ""
 		if _window_closed(proof.expires_at):
 			return ""
@@ -1038,13 +1121,35 @@ class EmergencyHalt(gl.Contract):
 
 	@gl.public.write
 	def reap_expired(self, case_id: str) -> bool:
-		"""Lift a freeze whose window has closed. Needs no human and no permission.
+		"""Lift a freeze whose window has closed or whose evidence is invalid.
 
-		Returns True if this call lifted a freeze, False if there was nothing to lift.
+		Needs no human and no permission. Returns True if this call lifted or cleared a
+		freeze, False if there was nothing to lift.
 		"""
 		proof = self.proofs.get(case_id)
 		if proof is None:
 			raise gl.vm.UserError("unknown case_id")
+
+		# A retained missing-transaction confirmation is invalid immediately, not at the
+		# end of its bogus window. Clear it in storage as well as overriding it on reads.
+		if not _evidence_tx_found(proof.evidence):
+			if proof.verdict != CONFIRMED_EXPLOIT and not proof.frozen:
+				return False
+			if proof.frozen and int(self.freeze_count) > 0:
+				self.freeze_count = u256(int(self.freeze_count) - 1)
+			proof.verdict = INSUFFICIENT_EVIDENCE
+			proof.rationale = REFUSAL_RATIONALE[BINDING_UNVERIFIED]
+			proof.leader_verdict = INSUFFICIENT_EVIDENCE
+			proof.frozen = False
+			proof.expires_at = ""
+			proof.unfrozen_at = _iso_now()
+			proof.target_binding = BINDING_UNVERIFIED
+			proof.evidence_verified = False
+			target_norm = proof.target.strip().lower()
+			if self.active_freeze_by_target.get(target_norm) == case_id:
+				self.active_freeze_by_target[target_norm] = ""
+			return True
+
 		if not proof.frozen:
 			return False
 		if not _window_closed(proof.expires_at):
@@ -1067,14 +1172,14 @@ class EmergencyHalt(gl.Contract):
 	def is_frozen(self, case_id: str) -> bool:
 		"""True only while the window is open. Read-only: expiry needs no transaction."""
 		proof = self.proofs.get(case_id)
-		if proof is None or not proof.frozen:
+		if proof is None or not _freeze_eligible(proof):
 			return False
 		return not _window_closed(proof.expires_at)
 
 	@gl.public.view
 	def seconds_remaining(self, case_id: str) -> u256:
 		proof = self.proofs.get(case_id)
-		if proof is None or not proof.frozen:
+		if proof is None or not _freeze_eligible(proof):
 			return u256(0)
 		remaining = int((_parse_iso(proof.expires_at) - _parse_iso(_iso_now())).total_seconds())
 		return u256(remaining if remaining > 0 else 0)
@@ -1086,7 +1191,7 @@ class EmergencyHalt(gl.Contract):
 		proof = self.proofs.get(case_id)
 		if proof is None:
 			raise gl.vm.UserError("unknown case_id")
-		return proof.verdict
+		return self._proof_for_read(proof).verdict
 
 	@gl.public.view
 	def get_evidence(self, case_id: str) -> Proof:
@@ -1094,7 +1199,7 @@ class EmergencyHalt(gl.Contract):
 		proof = self.proofs.get(case_id)
 		if proof is None:
 			raise gl.vm.UserError("unknown case_id")
-		return proof
+		return self._proof_for_read(proof)
 
 	@gl.public.view
 	def list_cases(self) -> DynArray[str]:
@@ -1112,6 +1217,7 @@ class EmergencyHalt(gl.Contract):
 		proof = self.proofs.get(case_id)
 		if proof is None:
 			raise gl.vm.UserError("unknown case_id")
+		proof = self._proof_for_read(proof)
 		expires_at = getattr(proof, "expires_at", "")
 		try:
 			expires_epoch = _epoch(expires_at) if expires_at else 0

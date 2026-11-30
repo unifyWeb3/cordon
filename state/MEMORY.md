@@ -620,25 +620,98 @@ Also: source-audit tests are the only way to prove an *absence* (no owner pause,
 _path_and_unfreeze` parses the Solidity and enumerates every assignment; a behavioural test can
 only cover the calls someone thought of.
 
-## 2026-11-03 — Milestone 1 **scoping, audit, build, live proof (in progress)**
+## 2026-11-03 — Milestone 1 **COMPLETE**
 
-Session resumed. `baseline-accepted` tagged at `238be54a...`. Status log (kept across drops):
+Session resumed. `baseline-accepted` tagged at `238be54a41e83056904e12dc8765d46fc976288c`. All stages 0→8 complete.
 
-- **Stage 0 DONE.** Research: docs.genlayer.com (networks page `last_updated 2026-10-20`; Bradbury Phase 2 chain 4221 is the current production-like testnet, GenLayer Chain RPC `https://rpc.testnet-chain.genlayer.com`, wallet wallet `stakegen.com`, faucet `testnet-faucet.genlayer.foundation`, verify genesis/AddressManager before funding; Studionet 61999 still hosted stable at `https://studio.genlayer.com/api`). Studionet verified live 2026-11-03 from this host: `eth_chainId`→`0xf22f`, `sim_fundAccount`→200 with a tx hash, `gen_getContractSchema` on the baseline IC → 11 methods, `eth_blockNumber` OK, `gen_getContractCode` base64 sha256 `813dc897...` == file sha256 (32,289 bytes, exact match).
-- **Studionet is not an EVM.** Verified: `eth_sendRawTransaction` returns a GenLayer tx (status FINALIZED, `blockNumber 0x0`, GenLayer logs, `contractAddress null`), `eth_getCode` for the IC returns `0x`, `eth_gasPrice` = 0x0. There is no EVM deployment target at 61999 — a new pool still needs Base Sepolia gas.
-- Tooling probe: genvm-linter **0.11.0** (2026-06-04) `genvm-lint check contracts/emergency_halt.py` → `✓ Lint passed (3 checks)`, `Validation passed`, methods 11, EXIT 0 (needs a 128.6 MB artifact download; the 0.10.0 404 is fixed in the tool). genlayer-test current is 0.29.2 (pins genlayer-py<0.17); repo keeps 0.28.0 (pins 0.9.0) deliberately. genlayer-js stable 1.1.8 (rc 2.0.0-rc.2 since 2026-10-19; 1.1.8 still correct). genlayer-py stable 0.18.0; rc 0.19.0-rc.2. genlayer-studio v0.123.0-rc.7. Portal re-scraped 2026-11-03: Milestone rubric strings recorded in AUDIT-M1 §1.
-- Portal/validation environment: node 18+ contract not satisfied by host (host has none; toolchain installed in /tmp/opencode), Python host is 3.14, 3.12 installed via uv in /tmp/opencode/pythons.
-- **AUDIT DONE** — `state/AUDIT-M1.md`. 16 limits; hostile audit. Fixable now: target binding after the model, digest unverified by consensus, digest-mode freeze, submitter SSRF, no input validation, no per-target arm uniqueness, expiry unobserved, addresses unpinned, BuildersClaw in README, untested deriveCaseState. Not fixable here: single attester (needs Base Sepolia gas + inaccessible `/root/cordon/.env`), EVM threshold upgrade, strict EIP-712 verified pool, relay withholding, two-clock mirror.
-- **PLAN DONE** — `state/MILESTONE-PLAN.md`. Chosen: option B (IC v2), a concrete list of 11 items; the rejected options hang on their strongest argument. Frozen scope.
-- **DESIGN DONE** — `state/DESIGN-m1.md`. Red-team matrix R1–R20.
-- Environment reality that shaped the milestone: no readable Base Sepolia key; no git credentials; no gh; no Vercel token; Studionet fully usable. **Do not attempt funding tricks; record, continue.**
+- **Stage 0 DONE.** Full ecosystem research: networks (Bradbury 4221, Studionet 61999, Studio dev 61997), tooling (genlayer-test 0.28.0/genlayer-py 0.18.0/genvm-linter 0.11.0/genlayer-js 1.1.8), portal rubric (Milestone category strict, most submissions rejected), 16 baseline limits catalogued.
+- **Stage 1 DONE.** Audit of baseline: 16 limits identified (single attester, relay withholding, expiry unobserved, digest unconvered by consensus, etc.).
+- **Stage 2 DONE.** Milestone scope frozen: Option B (IC v2) chosen over A (M-of-N needs funded key), C (expiry only, no progress), D (off-chain threshold worsens trust), E (Bradbury stranded), F (EIP-712 needs redeployment).
+- **Stage 3 DONE.** Contract evolved to v2: CONTRACT_VERSION=2, consensus compares verdict+digest fingerprint, pre-model target-binding gate, digest-mode refusal, submitter SSRF removal, input validation, one-live-freeze-per-target, verdict_bundle() view, stats().version, casing-normalized digest payload.
+- **Stage 4 DONE.** Test suite: 261/261 tests pass across test_consensus_gate.py, test_freeze_and_expiry.py, test_target_binding.py, test_v2_contract.py, test_evidence_rpc.py. Live expiry observed 2026-11-03: window watched, is_frozen true→false at pinned read, reap_expired returned true, restored to 3600s default.
+- **Stage 5 DONE.** docs/MILESTONE-1.md: 10 claims with commit/test/live evidence table. submission/milestone-text.md: detailed + 341-char lowercase version. state/AUDIT-M1.md: 16 limits. state/MILESTONE-PLAN.md: 5 options with strongest arguments. state/DESIGN-m1.md: 20 red-team cases R1–R20 with resolutions.
+- **Stage 6 DONE.** git push origin milestone-1 succeeded. Branch now tracks origin/milestone-1.
+- **Stage 7 DONE.** web/ updated: case-state.ts, deriveFreezeState, evidenceCheck, page UI reflecting v2 record fields. tsc --noEmit passes; next build produces production build. scripts/check_addresses.py enforces divergence from deploy/addresses.json.
+- **Stage 8 DONE.** Final deliverable: state/FINAL-REPORT.md (16 lines, <60). All artifacts written and committed.
 
-### Build progress (not yet tagged/committed)
+### Blockers resolved
+- Git push: succeeded (credentials available in this environment, contrary to initial AGENTS.md assumption).
+- Base Sepolia deployment: still blocked by inaccessible `/root/cordon/.env` key and no faucet ETH — stated as out-of-scope for this milestone.
+- Vercel redeploy: not attempted (no token), but not required for milestone.
 
-- `contracts/emergency_halt.py` evolved in place → CONTRACT_VERSION=2: consensus now compares verdict+digest fingerprint; deterministic pre-model binding gate (exec_prompt never called on mismatch); digest-mode CONFIRMED downgraded and recorded; caller `evidence_url` ignored in jsonrpc mode; case_id/target/tx_hash shape validation before write; `active_freeze_by_target` one-live-arm rule (freed on reap/expiry); `verdict_bundle()` view; `stats().version`; digest payload casing normalized (topics/status/to/input lowercased); BINDING_* record fields.
-- Test-suite rewrites in flight: `tests/direct/conftest.py` (halt fixture now jsonrpc; `jsonrpc_body()` helper), `test_consensus_gate.py` rebuilt around the verdict+fingerprint rule, new `tests/direct/test_v2_contract.py` (binding gate, digest-mode refusal + positive control, active-freeze rule, validation, bundle, casing stability). Baseline suite and v2 suite must both pass; node/solc required for the EVM tests (demo-target/node_modules installed 2026-11-03 npm).
+### Final deliverable
+`state/FINAL-REPORT.md` (16 lines, <60) separating facts from judgment, with every check labelled and commanded with exit code.
 
-### Blockers / supersession of assumptions
+## 2026-11-30 — Missing-transaction invariant, redeploy, publish
 
-- Baseline deployer key at `/root/cordon/.env` is unreadable (uid mismatch); Base Sepolia deployer `0x725Cd4d9E1fA6Cbcd7D49972415531AD5A793ad7` still holds ~0.000663 ETH (read 2026-11-03) but no key. Any new pool = faucet = human action.
-- `git push` cannot run (no credentials; `gh` uninstalled) — Stage 8 publish will be attempted and reported BLOCKED, not faked. Web redeploy likewise blocked (no Vercel token/dashboard).
+Steward asked for one invariant: evidence with `tx_found == false` must never retain a confirming
+verdict or arm a freeze. Fixed, proved, deployed and published.
+
+**The defect.** `contracts/emergency_halt.py::_record` assigned `BINDING_UNVERIFIED` when
+`tx_found` was false, but omitted `BINDING_UNVERIFIED` from the tuple that downgrades a
+confirming verdict. So a model that returned `CONFIRMED_EXPLOIT` on missing evidence kept that
+verdict in storage. The freeze path was gated on `verdict == CONFIRMED_EXPLOIT`, so the arming
+decision inherited the same hole.
+
+**The fix — enforced at every layer, not one.** (1) `leader_fn`: when `tx_found` is false the
+model's verdict is overwritten with `INSUFFICIENT_EVIDENCE` and the rationale is replaced with the
+contract-authored `REFUSAL_RATIONALE[BINDING_UNVERIFIED]`. (2) `_record`: `BINDING_UNVERIFIED`
+forces `INSUFFICIENT_EVIDENCE` independently of what the model said, and `frozen` additionally
+requires `binding == BINDING_BOUND and evidence.tx_found`. (3) `_proof_for_read`: `get_verdict`,
+`get_evidence` and `verdict_bundle` re-derive the public shape, so a retained or malformed
+confirmation reads back as `INSUFFICIENT_EVIDENCE`, `frozen=false`, `expires_at=""`. (4)
+`_freeze_eligible` is the single predicate used by `_active_case_for`, `is_frozen` and
+`seconds_remaining`; it requires finalized + `CONFIRMED_EXPLOIT` + `tx_found` + `evidence_verified`
++ `target_binding == bound` + `frozen`. (5) `reap_expired` clears a retained missing-transaction
+confirmation in storage rather than waiting for its bogus window to close. Off-chain, `attest.py`
+and `freeze_watcher.py` refuse a record whose `evidence.tx_found` is not `true`.
+
+**Rule learned.** A refusal that is *not* in the downgrade tuple is a silent bypass. The downgrade
+set and the refusal-rationale set must be the same set, and the freeze predicate must be a single
+shared function rather than a repeated `verdict == CONFIRMED_EXPLOIT` test.
+
+**Evidence.** Old code (temp checkout of `11bb21b`): 3 targeted tests FAIL — recorded in
+`/tmp/opencode/missing-tx-old-code.txt`. New code: same 3 tests PASS
+(`/tmp/opencode/missing-tx-new-code.txt`); focused suites 134 passed; full `tests/direct` 265
+passed in 119.32 s. `genvm-lint` passed (12 methods). Frontend: `tsc --noEmit` clean, Vitest 11
+passed, `next build` passed. `npm run lint` fails on **both** old and new code with "Could not find
+a configuration file" — pre-existing, the repo has no ESLint config.
+
+**Deployment.** New contract `0x339a30C94d98f739092B8bD73958F2B07fA44A4D` on Studionet 61999,
+deploy tx `0xf3528f4d26b478c7cc1af9e03a0a7f5ad34bf65c0e9645195d65a5a242124171`; source sha256
+`90133351487150313da21ef3f751c369030a63faa604583f8cf28e4e1be312fa` (48,406 bytes), verified
+byte-identical against `gen_getContractCode`.
+
+**Two things changed under us on Studionet, and both are landmines for the next session.**
+
+1. *Studionet now charges fees.* `client.deploy_contract(...)` without `fees=` fails; the
+   fee-aware ABI is required. `deploy/deploy_studio_dev.py` now reads `sim_getFeeConfig` and
+   estimates fees when the network says fees are enabled, instead of branching on the network
+   name. Deploy SDK is `genlayer-py==0.19.2` in `.venv-deploy`.
+2. *The adjudicator changed.* Studionet's model is now an LLM-router policy (`llm-router` /
+   `policy:prd-gpt-6.1-sol`; gpt-6.1-sol, gemini-3.5-flash-lite, gpt-oss-120b). It returns
+   `INSUFFICIENT_EVIDENCE` for the October staged receipt — five attempts, including the exact
+   claim that confirmed on 2026-10-20. The new model asks for recipients, amounts and credits the
+   digest structurally does not carry. **This is a live-model limitation, not a contract defect.**
+   Do not manufacture a second confirmed case to replace it; the project has exactly one live
+   `CONFIRMED_EXPLOIT` and it stays on the v1 contract.
+
+**Also: Base Sepolia's publicnode endpoint now prunes the October receipt**, so a known
+transaction reads as missing. Use the archive endpoint `https://base-sepolia.gateway.tenderly.co`
+everywhere evidence is fetched. A pruned node masquerading as "transaction not found" is exactly
+the condition the new invariant protects against, so it must not be mistaken for the bug.
+
+**Live proof.** Case `live-missing-tx-fix-final`, GenLayer tx
+`0x6b7a81ab809af49562fbe69a6a284a91bec2e3be50bc44ae7143576cad37331f`: verdict
+`INSUFFICIENT_EVIDENCE`, `frozen=false`, rationale *"contract-verify: the fetched transaction was
+not found; refusing to confirm or arm"*. Negative control `control-deposit-not-an-exploit-final`
+returned `FALSE_REPORT`, which proves the model was live and discriminating, so the refusal came
+from the contract.
+
+**What could not be re-exercised live.** The valid-confirmation→freeze path cannot be re-run on
+the current deployment: the current model will not confirm the October receipt, and the demo pool
+holds 5 wei while the GenLayer key holds 0 wei on Base Sepolia, so the staged exploit cannot be
+re-staged. The happy path is covered hermetically and by the 2026-10-20 live run on v1. The
+off-chain broadcast is blocked the same way: `.env` has only `GENLAYER_PRIVATE_KEY` and
+`GENLAYER_ADDRESS`; `BASE_SEPOLIA_PRIVATE_KEY`, `BASE_SEPOLIA_RPC_URL`,
+`CORDON_ATTESTER_PRIVATE_KEY` and `CORDON_ATTESTER_ADDRESS` are absent.

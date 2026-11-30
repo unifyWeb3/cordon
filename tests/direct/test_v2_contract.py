@@ -155,6 +155,106 @@ def test_jsonrpc_side_of_the_control_confirms_and_arms(direct_vm, direct_deploy)
 	assert p.frozen is True
 
 
+def _missing_tx_confirming_contract(direct_vm, direct_deploy):
+	"""A contract whose missing-transaction model response is a wrongful confirmation."""
+	import re
+
+	url = f"{RPC_URL}?case=missing-model-confirms"
+	direct_vm.mock_web(re.escape(url), {"method": "POST",
+	                                     "status": 200,
+	                                     "body": jsonrpc_body("nonexistent")})
+	direct_vm.mock_llm(
+		r".*",
+		json.dumps({"verdict": "CONFIRMED_EXPLOIT",
+		            "rationale": "the model wrongly confirms a missing transaction"}),
+	)
+	contract = direct_deploy(CONTRACT, owner=OWNER,
+	                         evidence_url_template="",
+	                         evidence_mode="jsonrpc",
+	                         evidence_rpc_url=url,
+	                         sdk_version=SDK_VERSION)
+	direct_vm.sender = OWNER
+	return contract
+
+
+def test_missing_transaction_cannot_confirm_or_arm_a_freeze_even_if_the_model_confirms(
+	direct_vm, direct_deploy
+):
+	"""Missing evidence is insufficient even when the model says it is an exploit."""
+	halt = _missing_tx_confirming_contract(direct_vm, direct_deploy)
+	direct_vm.sender = SUBMITTER
+	halt.submit_proof(json.dumps({
+		"case_id": "missing-model-confirms",
+		"target": TARGET,
+		"tx_hash": "0x" + "ab" * 32,
+		"claim": "the missing transaction drained the pool",
+	}))
+
+	p = halt.get_evidence("missing-model-confirms")
+	assert p.evidence.tx_found is False
+	assert p.verdict == "INSUFFICIENT_EVIDENCE"
+	assert p.frozen is False
+	assert p.expires_at == ""
+	assert p.target_binding == "unverified"
+	assert p.evidence_verified is False
+	assert halt.is_frozen("missing-model-confirms") is False
+
+	bundle = halt.verdict_bundle("missing-model-confirms")
+	assert bundle["verdict"] == "INSUFFICIENT_EVIDENCE"
+	assert bundle["frozen"] is False
+	assert bundle["freeze_armed"] is False
+	assert bundle["active_freeze_case"] == ""
+	assert int(halt.stats()["freezes"]) == 0
+
+
+def test_retained_missing_transaction_confirmation_is_overridden_on_read_and_ineligible(
+	direct_vm, direct_deploy
+):
+	"""Even a retained raw confirmation cannot survive a missing-evidence re-read."""
+	halt = _missing_tx_confirming_contract(direct_vm, direct_deploy)
+	direct_vm.sender = SUBMITTER
+	halt.submit_proof(json.dumps({
+		"case_id": "retained-missing-confirmation",
+		"target": TARGET,
+		"tx_hash": "0x" + "ab" * 32,
+		"claim": "the missing transaction drained the pool",
+	}))
+
+	# Simulate a retained/malformed raw record. The public read paths must not trust it.
+	raw = halt.proofs["retained-missing-confirmation"]
+	raw.verdict = "CONFIRMED_EXPLOIT"
+	raw.leader_verdict = "CONFIRMED_EXPLOIT"
+	raw.frozen = True
+	raw.expires_at = "2099-01-01T00:00:00Z"
+	raw.target_binding = "bound"
+	raw.evidence_verified = True
+
+	assert halt.get_verdict("retained-missing-confirmation") == "INSUFFICIENT_EVIDENCE"
+	read_back = halt.get_evidence("retained-missing-confirmation")
+	assert read_back.verdict == "INSUFFICIENT_EVIDENCE"
+	assert read_back.frozen is False
+	assert read_back.expires_at == ""
+	assert read_back.target_binding == "unverified"
+	assert read_back.evidence_verified is False
+
+	bundle = halt.verdict_bundle("retained-missing-confirmation")
+	assert bundle["verdict"] == "INSUFFICIENT_EVIDENCE"
+	assert bundle["frozen"] is False
+	assert bundle["freeze_armed"] is False
+	assert bundle["active_freeze_case"] == ""
+	assert halt.is_frozen("retained-missing-confirmation") is False
+	assert int(halt.seconds_remaining("retained-missing-confirmation")) == 0
+
+	# The permissionless cleanup path clears the retained confirmation in storage too.
+	assert halt.reap_expired("retained-missing-confirmation") is True
+	cleared = halt.proofs["retained-missing-confirmation"]
+	assert cleared.verdict == "INSUFFICIENT_EVIDENCE"
+	assert cleared.frozen is False
+	assert cleared.expires_at == ""
+	assert cleared.target_binding == "unverified"
+	assert cleared.evidence_verified is False
+
+
 def test_caller_supplied_evidence_url_is_ignored_in_jsonrpc_mode(halt, direct_vm):
 	halt.submit_proof(json.dumps({
 		"case_id": "url-override",

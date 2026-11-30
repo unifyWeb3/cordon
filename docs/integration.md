@@ -288,6 +288,18 @@ That refusal matters: in `digest` mode the submitter supplies `to` along with ev
 field, so the target binding is not chain-enforced and signing would assert "this transaction
 touched this pool" on the submitter's word alone.
 
+**A missing transaction can never be attested, and never should be.** Since 2026-11-30 the
+contract forces `INSUFFICIENT_EVIDENCE` on any evidence whose `tx_found` is false — at model
+application, at record write, at re-read and at every freeze-eligibility check — so a
+`CONFIRMED_EXPLOIT` you read back can only exist for evidence that carries a real transaction.
+`attest.py` and `freeze_watcher.py` refuse a record whose `evidence.tx_found` is not `true`
+independently of the contract, because an integrator should not have to trust the contract's
+read path to avoid freezing on a transaction that was never fetched.
+
+The deployment carrying this behaviour is `0x339a30C94d98f739092B8bD73958F2B07fA44A4D` on
+GenLayer Studionet (chain 61999); the live proof is case `live-missing-tx-fix-final`, and the
+full transcript is [`docs/live-run-2026-11-30-missing-tx-invariant.md`](live-run-2026-11-30-missing-tx-invariant.md).
+
 `freeze_watcher.py` then re-reads the record itself (keylessly), recomputes the digest, recovers
 the signer from the signature and requires it to be a configured attester — before sending
 anything. It treats the attestation file's own `digest` and `signer` fields as claims to check,

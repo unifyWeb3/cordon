@@ -72,7 +72,7 @@ function check(label, actual, expected, ok) {
   if (!pass) console.log(`         expected: ${expected}`);
 }
 
-const target = process.argv[2] ?? "staged-exploit-vulnpool";
+const target = process.argv[2] ?? "live-missing-tx-fix-final";
 
 console.log("Cordon — live deployment verification");
 console.log("=====================================");
